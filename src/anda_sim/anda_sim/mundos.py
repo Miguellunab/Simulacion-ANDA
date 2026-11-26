@@ -6,7 +6,7 @@ from functools import lru_cache
 import numpy as np
 
 from .geometria import CESPED, OBSTACULO, PARED, SUELO
-from .recorridos import RECORRIDOS
+from .recorridos import CURVAS_PAVIMENTO
 
 
 ALTURA_SUELO = 0.15
@@ -110,7 +110,7 @@ class Pavimento:
         self.mascara = np.zeros(np.ceil(tamano / PASO_MASCARA).astype(int), dtype=bool)
         self.caminos = tuple(
             rama.xy(np.linspace(0, rama.longitud, int(rama.longitud / 0.19) + 1))
-            for rama in RECORRIDOS['exterior'].ramas.values()
+            for rama in CURVAS_PAVIMENTO
         )
         for camino in self.caminos:
             for a, b in zip(camino[:-1], camino[1:]):

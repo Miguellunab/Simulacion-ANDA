@@ -1,12 +1,13 @@
 """Publica pose, RGB y primer impacto de cada rayo en la escena elegida."""
 
 from itertools import product
-from math import cos, radians, sin
+from math import cos, isfinite, radians, sin
 
-from geometry_msgs.msg import Point, Quaternion, TransformStamped, Vector3
+from geometry_msgs.msg import Point, Quaternion, TransformStamped, TwistStamped, Vector3
 import numpy as np
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud
 from std_msgs.msg import Header
@@ -14,9 +15,11 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .ejecucion import ejecutar
-from .geometria import CLOUD_DTYPE, CLOUD_FIELDS, GUIAS_ADAPTABLES, ODOM, OPTICAL, SUELO, rotar, xyz
+from .geometria import CLOUD_DTYPE, CLOUD_FIELDS, ODOM, OPTICAL, SUELO, rotar, xyz
+from .movimiento import (
+    ALTURA_MAXIMA_GAFAS, MANDO_MARCHA, POSICIONES_INICIALES, avanzar, paso_desde_mirada,
+)
 from .mundos import ALTURA_SUELO, CAJAS, FONDO, PAVIMENTO, pavimento
-from .recorridos import RAMAS, RECORRIDOS
 
 
 LINK = 'glasses_link'
@@ -25,8 +28,8 @@ FX, FY = (ANCHO - 1) / 1.76, (ALTO - 1) / 1.04
 CX, CY = (ANCHO - 1) / 2, (ALTO - 1) / 2
 PIXEL = np.arange(ANCHO * ALTO).reshape(ALTO, ANCHO)
 ESQUINAS = np.array(list(product((False, True), repeat=3)))
-POSE_INICIAL = {'avance_m': 0.60, 'lateral_m': 0.0, 'altura_m': 1.65,
-                'inclinacion_deg': 32.0, 'giro_deg': 0.0}
+POSE_INICIAL = {'altura_m': 1.65, 'inclinacion_deg': 32.0, 'giro_deg': 0.0}
+MANDO_VIGENTE_NS = 200_000_000
 
 
 def rayos_opticos():
@@ -92,6 +95,13 @@ def orientacion(pitch, yaw):
     return Quaternion(x=-sp * sy, y=sp * cy, z=cp * sy, w=cp * cy)
 
 
+def pose_gafas(x, y, altura, inclinacion, rumbo):
+    pose = TransformStamped(header=Header(frame_id=ODOM), child_frame_id=LINK)
+    pose.transform.translation = Vector3(x=x, y=y, z=ALTURA_SUELO + altura)
+    pose.transform.rotation = orientacion(radians(inclinacion), radians(rumbo))
+    return pose
+
+
 def figura(ns, i, tipo, color):
     marcador = Marker(header=Header(frame_id=ODOM), ns=ns, id=i, type=tipo)
     marcador.pose.orientation.w = 1.0
@@ -138,11 +148,14 @@ class Escena(Node):
         for parametro, valor in POSE_INICIAL.items():
             self.declare_parameter(parametro, valor)
         self.declare_parameter('escenario', 'interior')
-        self.declare_parameter('ramal', RAMAS[0])
         self.declare_parameter('tracking', True)
+        self.declare_parameter('reinicio', 0)
         self.escenario = None
         self.pose_anterior = None
         self.captura = None
+        self.mando = None
+        self.reinicio = None
+        self.paso_anterior = self.get_clock().now()
         self.rayos = rayos_opticos()
         self.rayos_link = self.rayos[:, [2, 0, 1]] * [1, -1, -1]
 
@@ -160,27 +173,23 @@ class Escena(Node):
         self.info = self.create_publisher(CameraInfo, '/anda/sim/camara/camera_info', 1)
         estatico = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.escena = self.create_publisher(MarkerArray, '/anda/sim/escena', estatico)
-        self.guias = self.create_publisher(Marker, '/anda/guias_candidatas', estatico)
+        self.create_subscription(TwistStamped, MANDO_MARCHA, self.recibir_marcha, 1)
         self.create_timer(0.10, self.publicar)
         self.create_timer(0.033, self.publicar_pose)
 
-    def cambiar_escena(self, nombre, ahora):
+    def cambiar_escena(self, nombre):
         self.escenario = nombre
         self.cajas = CAJAS[nombre]
+        # Incluye las cajas que puede alcanzar el cuerpo con las gafas a su altura máxima.
+        techo = ALTURA_SUELO + ALTURA_MAXIMA_GAFAS
+        self.obstaculos = tuple(caja for caja in self.cajas[1:]
+                                if caja.minimo[2] < techo and caja.maximo[2] > ALTURA_SUELO)
         self.clases = np.array([caja.clase for caja in self.cajas], dtype=np.uint32)
         self.colores = np.array([caja.color for caja in self.cajas], dtype=np.uint8)
         bajos = np.array([caja.minimo for caja in self.cajas])
         altos = np.array([caja.maximo for caja in self.cajas])
         self.vertices = np.where(ESQUINAS, altos[:, None, :], bajos[:, None, :])
         self.escena.publish(marcadores_escena(nombre, self.cajas))
-        guia = Marker(header=Header(frame_id=ODOM, stamp=ahora.to_msg()), type=Marker.LINE_LIST)
-        guia.pose.orientation.w = 1.0
-        adaptable = nombre == 'interior'
-        if adaptable:
-            guia.ns = GUIAS_ADAPTABLES
-        marcas = RECORRIDOS[nombre].marcas(adaptable=adaptable)
-        guia.points = [Point(x=x, y=y) for x, y in marcas.reshape(-1, 2)]
-        self.guias.publish(guia)
         self.get_logger().info(f'Escenario activo: {nombre}.')
 
     def color_y_clase(self, objetos, puntos):
@@ -203,21 +212,38 @@ class Escena(Node):
             rgb[piso] = np.clip(rgb[piso] + textura[:, None], 0, 255)
         return rgb, clases
 
-    def publicar(self):
+    def sincronizar_escena(self):
         escenario = self.get_parameter('escenario').value
         if escenario not in CAJAS:
             escenario = 'interior'
-        ahora = self.get_clock().now()
-        if escenario != self.escenario:
-            self.cambiar_escena(escenario, ahora)
+        cambio = escenario != self.escenario
+        if cambio:
+            self.cambiar_escena(escenario)
+        reinicio = self.get_parameter('reinicio').value
+        if cambio or reinicio != self.reinicio:
+            x, y, self.rumbo_inicial = POSICIONES_INICIALES[escenario]
+            self.posicion = (x, y)
+            self.mando = None
+            self.reinicio = reinicio
+
+    def recibir_marcha(self, mensaje):
+        avance, lateral = mensaje.twist.linear.x, mensaje.twist.linear.y
+        if isfinite(avance) and isfinite(lateral):
+            sello = Time.from_msg(mensaje.header.stamp, clock_type=self.get_clock().clock_type)
+            self.mando = (sello, max(-1.0, min(1.0, avance)), max(-1.0, min(1.0, lateral)))
+
+    def estado_pose(self):
+        altura, inclinacion, giro = (p.value for p in self.get_parameters(list(POSE_INICIAL)))
+        return (*self.posicion, altura, inclinacion, self.rumbo_inicial + giro)
+
+    def publicar(self):
+        self.sincronizar_escena()
         if not self.get_parameter('tracking').value:
             return
 
-        parametros = self.get_parameters(list(POSE_INICIAL))
-        ramal = self.get_parameter('ramal').value
-        estado = (escenario, ramal, *(p.value for p in parametros))
+        estado = (self.escenario, *self.estado_pose())
         if estado != self.pose_anterior:
-            self.captura = self.capturar(*estado)
+            self.captura = self.capturar(*estado[1:])
             self.pose_anterior = estado
 
         # La pose y todos los mensajes comparten el sello de la captura sintética.
@@ -232,20 +258,24 @@ class Escena(Node):
         self.imagen.publish(imagen)
 
     def publicar_pose(self):
+        self.sincronizar_escena()
+        ahora = self.get_clock().now()
+        transcurrido = (ahora - self.paso_anterior).nanoseconds / 1e9
+        self.paso_anterior = ahora
+        if self.mando is not None:
+            sello, avance, lateral = self.mando
+            if (avance or lateral) and 0 <= (ahora - sello).nanoseconds < MANDO_VIGENTE_NS:
+                giro = self.get_parameter('giro_deg').value
+                paso = paso_desde_mirada(avance, lateral, radians(self.rumbo_inicial + giro),
+                                         max(0.0, min(0.10, transcurrido)))
+                self.posicion = avanzar(self.posicion, paso, self.cajas[0], self.obstaculos)
         if self.captura is not None and self.get_parameter('tracking').value:
-            pose = self.captura[0]
-            pose.header.stamp = self.get_clock().now().to_msg()
+            pose = pose_gafas(*self.estado_pose())
+            pose.header.stamp = ahora.to_msg()
             self.tf.sendTransform(pose)
 
-    def capturar(self, escenario, ramal, avance, lateral, altura, inclinacion, giro):
-        trazado = RECORRIDOS[escenario].ramas
-        camino = trazado.get(ramal, trazado[RAMAS[0]])
-        rumbo = float(camino.rumbo(avance))
-        x, y = camino.xy(avance) + lateral * np.array([-sin(rumbo), cos(rumbo)])
-        pose = TransformStamped(
-            header=Header(frame_id=ODOM), child_frame_id=LINK)
-        pose.transform.translation = Vector3(x=x, y=y, z=ALTURA_SUELO + altura)
-        pose.transform.rotation = orientacion(radians(inclinacion), rumbo + radians(giro))
+    def capturar(self, x, y, altura, inclinacion, rumbo):
+        pose = pose_gafas(x, y, altura, inclinacion, rumbo)
         origen = xyz(pose.transform.translation)
         rotacion = rotar(np.eye(3), pose.transform.rotation)
         rayos_mundo = np.einsum('ij,jk->ik', self.rayos_link, rotacion)

@@ -1,13 +1,12 @@
-"""Genera marcas transversales en las celdas de piso observadas."""
+"""Genera marcas transversales a la mirada sobre el piso observado."""
 
 from collections import deque
-from dataclasses import dataclass
 
 from geometry_msgs.msg import Point
 import numpy as np
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py.point_cloud2 import read_points
@@ -16,89 +15,94 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker
 
 from .ejecucion import ejecutar
-from .geometria import GUIAS_ADAPTABLES, ODOM, SUELO, rotar, xyz
+from .geometria import ODOM, SUELO, rotar, xyz
 
 
 CELDA = 0.16
 GROSOR = 0.055
 MARGEN = GROSOR / 2
+FILAS = 32
+COLUMNAS = 40
+EJE = COLUMNAS // 2
+PASO_FILAS = 4
+FONDO_MINIMO = 1.28
 VIGENCIA_NS = 900_000_000
 
 
-@dataclass
-class Marca:
-    inicio: np.ndarray
-    direccion: np.ndarray
-    largo: float
-    tramos: list
-
-    def limites_desde(self, observador):
-        if observador is None:
-            return 0.0, self.largo
-        diferencia = observador - self.inicio
-        lateral = diferencia @ self.direccion
-        profundidad = np.linalg.norm(diferencia - lateral * self.direccion)
-        # Ensancha en perspectiva, con tope para conservar una franja legible.
-        mitad = min(self.largo / 2, 1.60, 0.74 + 0.40 * profundidad)
-        centro = np.clip(lateral, mitad, self.largo - mitad)
-        return centro - mitad, centro + mitad
+def tramos(celdas):
+    return np.flatnonzero(np.diff(np.r_[False, celdas, False])).reshape(-1, 2)
 
 
-def dividir(guias):
-    """Precalcula las celdas que toca cada tramo corto, incluido el grosor."""
-    marcas = []
-    for a, b in guias:
-        longitud = np.linalg.norm(b - a)
-        if longitud < 1e-6:
-            continue
-        direccion = (b - a) / longitud
-        distancias = np.linspace(0, longitud, int(np.ceil(longitud / (CELDA / 4))) + 1)
-        vertices = a + distancias[:, None] * direccion
-        segmentos = []
-        for i, (inicio, fin) in enumerate(zip(vertices[:-1], vertices[1:])):
-            bajo = np.floor((np.minimum(inicio, fin) - MARGEN) / CELDA).astype(int)
-            alto = np.floor((np.maximum(inicio, fin) + MARGEN) / CELDA).astype(int)
-            celdas = {(x, y) for x in range(bajo[0], alto[0] + 1)
-                      for y in range(bajo[1], alto[1] + 1)}
-            segmentos.append((distancias[i], distancias[i + 1], celdas))
-        marcas.append(Marca(a, direccion, longitud, segmentos))
-    return marcas
+def distancia_al_tramo(tramo, centro):
+    inicio, fin = tramo
+    return max(inicio - centro, centro - fin, 0)
 
 
-def trazar(puntos, clases, marcas, observador=None):
-    """Recorta las guías ancladas a las celdas de piso observadas."""
+def rejilla(local, piso_nivelado):
+    celdas = np.floor(local / CELDA).astype(int) + [0, EJE]
+    dentro = ((celdas >= 0) & (celdas < [FILAS, COLUMNAS])).all(axis=1)
+    observaciones = np.zeros((FILAS, COLUMNAS), dtype=int)
+    np.add.at(observaciones, tuple(celdas[dentro & piso_nivelado].T), 1)
+    bloqueadas = np.zeros_like(observaciones, dtype=bool)
+    bloqueadas[tuple(celdas[dentro & ~piso_nivelado].T)] = True
+    return (observaciones >= 3) & ~bloqueadas, bloqueadas
+
+
+def trazar(puntos, clases, origen, frente):
+    """Sigue un corredor continuo en una rejilla alineada con la mirada."""
+    norma = np.linalg.norm(frente[:2])
     es_suelo = clases == SUELO
-    suelo = puntos[es_suelo]
-    if len(suelo) < 12:
+    if norma < 1e-6 or np.count_nonzero(es_suelo) < 12:
         return []
 
-    # Primer ejercicio: una superficie nivelada en un marco alineado a gravedad.
-    nivel = np.median(suelo[:, 2])
-    suelo = suelo[np.abs(suelo[:, 2] - nivel) <= 0.035]
-    celdas = np.floor(suelo[:, :2] / CELDA).astype(int)
-    unicas, conteos = np.unique(celdas, axis=0, return_counts=True)
-    observadas = {tuple(celda) for celda in unicas[conteos >= 3]}
-    bloqueadas = {tuple(celda) for celda in
-                  np.floor(puntos[~es_suelo, :2] / CELDA).astype(int)}
-    permitidas = observadas - bloqueadas
+    avance = frente[:2] / norma
+    lateral = np.array([-avance[1], avance[0]])
+    local = (puntos[:, :2] - origen[:2]) @ np.stack((avance, lateral), axis=1)
+    nivel = np.median(puntos[es_suelo, 2])
+    piso_nivelado = es_suelo & (np.abs(puntos[:, 2] - nivel) <= 0.035)
+    permitidas, bloqueadas = rejilla(local, piso_nivelado)
+    # Una celda del borde puede contener piso solo en parte. Para dibujar se
+    # exige también evidencia alrededor, incluso delante y detrás de la marca.
+    vecindad = np.lib.stride_tricks.sliding_window_view(np.pad(permitidas, 1), (3, 3))
+    dibujables = vecindad.all(axis=(-1, -2))
 
     extremos = []
-    for marca in marcas:
-        desde, hasta = marca.limites_desde(observador)
-        continuo = []
-        for a, b, celdas in marca.tramos:
-            inicio, fin = max(a, desde), min(b, hasta)
-            if fin - inicio <= 1e-6:
-                continue
-            if celdas <= permitidas:
-                if not continuo:
-                    continuo.append((*(marca.inicio + inicio * marca.direccion), nivel))
-                continuo[1:] = [(*(marca.inicio + fin * marca.direccion), nivel)]
-            elif continuo:
-                extremos.extend(continuo)
-                continuo.clear()
-        extremos.extend(continuo)
-    return extremos
+    anterior = None
+    centro = float(EJE)
+    fondo = 0.0
+    for fila, celdas_libres in enumerate(permitidas):
+        opciones = [(inicio, fin) for inicio, fin in tramos(celdas_libres) if fin - inicio >= 3]
+        if anterior is None:
+            # El primer tramo se busca cerca del eje, tras el ángulo muerto de la cámara.
+            opciones = [tramo for tramo in opciones if distancia_al_tramo(tramo, centro) < 1]
+        else:
+            # Cada fila comparte al menos una celda lateral con el tramo anterior.
+            opciones = [(inicio, fin) for inicio, fin in opciones
+                        if inicio < anterior[1] and fin > anterior[0]]
+        if not opciones:
+            if anterior is not None or bloqueadas[fila, EJE - 1:EJE + 1].any():
+                break
+            continue
+        inicio, fin = min(opciones, key=lambda tramo: distancia_al_tramo(tramo, centro))
+        centro = float(np.clip(centro, inicio + 0.5, fin - 0.5))
+        anterior = (inicio, fin)
+        fondo = (fila + 1) * CELDA
+        if (fila + 1) % PASO_FILAS:
+            continue
+
+        seguros = [(a + inicio, b + inicio) for a, b in tramos(dibujables[fila, inicio:fin])
+                   if b - a >= 2]
+        if not seguros:
+            continue
+        bajo, alto = min(seguros, key=lambda tramo: distancia_al_tramo(tramo, centro))
+        distancia = (fila + 0.5) * CELDA
+        mitad = min(1.60, 0.74 + 0.40 * distancia)
+        medio = (np.clip(centro, bajo, alto) - EJE) * CELDA
+        inicio_m = max((bajo - EJE) * CELDA + MARGEN, medio - mitad)
+        fin_m = min((alto - EJE) * CELDA - MARGEN, medio + mitad)
+        posicion = origen[:2] + distancia * avance
+        extremos.extend((*(posicion + ancho * lateral), nivel) for ancho in (inicio_m, fin_m))
+    return extremos if fondo >= FONDO_MINIMO else []
 
 
 class Lineas(Node):
@@ -108,38 +112,21 @@ class Lineas(Node):
         self.listener = TransformListener(self.tf, self)
         self.nubes_pendientes = deque(maxlen=6)
         self.nube_evaluada = None
-        self.marcas = []
-        self.ancho_adaptable = False
-        self.sello_guias = None
-        estatico = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(Marker, '/anda/guias_candidatas', self.recibir_guias, estatico)
         self.create_subscription(
             PointCloud2, '/anda/sensor/nube', self.recibir, qos_profile_sensor_data)
         self.salida = self.create_publisher(Marker, '/anda/lineas', 1)
         self.create_timer(0.04, self.procesar)
-
-    def recibir_guias(self, guias):
-        if (guias.header.frame_id != ODOM or guias.type != Marker.LINE_LIST
-                or len(guias.points) % 2):
-            return
-        coordenadas = np.array([(p.x, p.y) for p in guias.points]).reshape(-1, 2, 2)
-        self.marcas = dividir(coordenadas[np.isfinite(coordenadas).all(axis=(1, 2))])
-        self.ancho_adaptable = guias.ns == GUIAS_ADAPTABLES
-        self.sello_guias = Time.from_msg(guias.header.stamp,
-                                        clock_type=self.get_clock().clock_type)
-        self.nube_evaluada = None
-        self.publicar(guias.header.stamp, [])
 
     def recibir(self, nube):
         sello = Time.from_msg(nube.header.stamp, clock_type=self.get_clock().clock_type)
         self.nubes_pendientes.append((sello, nube))
 
     def procesar(self):
-        if self.sello_guias is None or not self.nubes_pendientes:
+        if not self.nubes_pendientes:
             return
         ahora = self.get_clock().now()
         for sello, nube in reversed(self.nubes_pendientes):
-            if sello < self.sello_guias or (ahora - sello).nanoseconds >= VIGENCIA_NS:
+            if (ahora - sello).nanoseconds >= VIGENCIA_NS:
                 continue
             try:
                 tf = self.tf.lookup_transform(ODOM, nube.header.frame_id, sello).transform
@@ -165,8 +152,8 @@ class Lineas(Node):
         validos = np.isfinite(puntos).all(axis=1)
         origen = xyz(tf.translation)
         mundo = rotar(puntos[validos], tf.rotation) + origen
-        observador = origen[:2] if self.ancho_adaptable else None
-        self.extremos_evaluados = trazar(mundo, datos['label'][validos], self.marcas, observador)
+        frente = rotar(np.array([0.0, 0.0, 1.0]), tf.rotation)
+        self.extremos_evaluados = trazar(mundo, datos['label'][validos], origen, frente)
         self.nube_evaluada = captura
         return self.extremos_evaluados
 

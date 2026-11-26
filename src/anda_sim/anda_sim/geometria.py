@@ -11,7 +11,6 @@ OBSTACULO = 4
 
 ODOM = 'odom'
 OPTICAL = 'glasses_optical'
-GUIAS_ADAPTABLES = 'ancho_adaptable'
 CLOUD_DTYPE = np.dtype([
     ('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('rgb', '<u4'), ('label', '<u4'),
 ])

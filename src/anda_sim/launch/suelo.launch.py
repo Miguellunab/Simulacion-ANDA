@@ -10,7 +10,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from anda_sim.recorridos import ESCENARIOS
+from anda_sim.mundos import CAJAS
 
 
 def aislar_sesion(contexto, reservas):
@@ -45,7 +45,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('escenario', default_value='interior',
-                              choices=list(ESCENARIOS)),
+                              choices=list(CAJAS)),
         DeclareLaunchArgument('dominio_ros', default_value='auto'),
         OpaqueFunction(function=aislar_sesion, args=[[]]),
         Node(package='anda_sim', executable='escena', output='screen',

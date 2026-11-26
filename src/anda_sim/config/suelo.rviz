@@ -30,6 +30,8 @@ Visualization Manager:
       Name: Vista de las gafas
       Enabled: true
       Image Rendering: background
+      Visibility:
+        Pose de las gafas: false
       Topic:
         Value: /anda/sim/camara/image_raw
     - Class: rviz_default_plugins/TF
