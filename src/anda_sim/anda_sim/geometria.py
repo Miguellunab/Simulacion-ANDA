@@ -11,6 +11,10 @@ OBSTACULO = 4
 
 ODOM = 'odom'
 OPTICAL = 'glasses_optical'
+RUMBO = 'anda_rumbo'
+MARCAS = '/anda/lineas'
+REINICIO_SEGUIMIENTO = '/anda/reinicio_seguimiento'
+VIGENCIA_MARCAS_NS = 350_000_000
 CLOUD_DTYPE = np.dtype([
     ('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('rgb', '<u4'), ('label', '<u4'),
 ])

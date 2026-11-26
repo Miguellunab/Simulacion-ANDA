@@ -1,8 +1,9 @@
 """Publica pose, RGB y primer impacto de cada rayo en la escena elegida."""
 
 from itertools import product
-from math import cos, isfinite, radians, sin
+from math import cos, hypot, isfinite, radians, sin
 
+from builtin_interfaces.msg import Time as Sello
 from geometry_msgs.msg import Point, Quaternion, TransformStamped, TwistStamped, Vector3
 import numpy as np
 from rclpy.node import Node
@@ -14,48 +15,24 @@ from std_msgs.msg import Header
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
 
+from .ajustes import CABEZA, POSE, VISTA, declarar
 from .ejecucion import ejecutar
-from .geometria import CLOUD_DTYPE, CLOUD_FIELDS, ODOM, OPTICAL, SUELO, rotar, xyz
+from .geometria import (
+    CLOUD_DTYPE, CLOUD_FIELDS, MARCAS, ODOM, OPTICAL, REINICIO_SEGUIMIENTO, RUMBO,
+    SUELO, VIGENCIA_MARCAS_NS, rotar, xyz,
+)
 from .movimiento import (
-    ALTURA_MAXIMA_GAFAS, MANDO_MARCHA, POSICIONES_INICIALES, avanzar, paso_desde_mirada,
+    ALTURA_MAXIMA_GAFAS, MANDO_MARCHA, POSICIONES_INICIALES, Oscilacion, avanzar,
+    paso_desde_mirada,
 )
 from .mundos import ALTURA_SUELO, CAJAS, FONDO, PAVIMENTO, pavimento
+from .proyeccion import PlanoImagen, VistaGafas
 
 
 LINK = 'glasses_link'
-ANCHO, ALTO = 256, 152
-FX, FY = (ANCHO - 1) / 1.76, (ALTO - 1) / 1.04
-CX, CY = (ANCHO - 1) / 2, (ALTO - 1) / 2
-PIXEL = np.arange(ANCHO * ALTO).reshape(ALTO, ANCHO)
+CAMARA = PlanoImagen(256, 152, 255 / 1.76, 151 / 1.04)
 ESQUINAS = np.array(list(product((False, True), repeat=3)))
-POSE_INICIAL = {'altura_m': 1.65, 'inclinacion_deg': 32.0, 'giro_deg': 0.0}
 MANDO_VIGENTE_NS = 200_000_000
-
-
-def rayos_opticos():
-    u, v = np.meshgrid((np.arange(ANCHO) - CX) / FX, (np.arange(ALTO) - CY) / FY)
-    rayos = np.stack((u.ravel(), v.ravel(), np.ones(u.size)), axis=1)
-    return rayos / np.linalg.norm(rayos, axis=1, keepdims=True)
-
-
-def regiones_de_imagen(origen, rotacion, vertices):
-    """Limita cada caja a los píxeles que podría ocupar en el plano de imagen."""
-    local = (vertices - origen) @ rotacion.T
-    regiones = []
-    for caja in local:
-        profundidad = caja[:, 0]
-        if np.all(profundidad <= 0):
-            regiones.append(None)
-            continue
-        if np.any(profundidad <= 0.10):
-            regiones.append(slice(None))
-            continue
-        u = CX - FX * caja[:, 1] / profundidad
-        v = CY - FY * caja[:, 2] / profundidad
-        x0, y0 = np.maximum(np.floor([u.min(), v.min()]).astype(int) - 1, 0)
-        x1, y1 = np.minimum(np.ceil([u.max(), v.max()]).astype(int) + 2, [ANCHO, ALTO])
-        regiones.append(PIXEL[y0:y1, x0:x1].ravel() if x0 < x1 and y0 < y1 else None)
-    return regiones
 
 
 def impactos(origen, rayos, cajas, regiones):
@@ -68,7 +45,9 @@ def impactos(origen, rayos, cajas, regiones):
     for i, (caja, region) in enumerate(zip(cajas, regiones)):
         if region is None:
             continue
-        cercas, lejos = [], []
+        forma = distancias[region].shape
+        entrada = np.full(forma, -np.inf)
+        salida = np.full(forma, np.inf)
         for bajo, alto, origen_eje, inverso, paralelo in zip(
                 caja.minimo, caja.maximo, origen, inversos, paralelos):
             inverso = inverso[region]
@@ -76,10 +55,10 @@ def impactos(origen, rayos, cajas, regiones):
             a = (bajo - origen_eje) * inverso
             b = (alto - origen_eje) * inverso
             dentro = bajo <= origen_eje <= alto
-            cercas.append(np.where(paralelo, -np.inf if dentro else np.inf, np.minimum(a, b)))
-            lejos.append(np.where(paralelo, np.inf if dentro else -np.inf, np.maximum(a, b)))
-        entrada = np.maximum.reduce(cercas)
-        salida = np.minimum.reduce(lejos)
+            cerca = np.where(paralelo, -np.inf if dentro else np.inf, np.minimum(a, b))
+            lejos = np.where(paralelo, np.inf if dentro else -np.inf, np.maximum(a, b))
+            np.maximum(entrada, cerca, out=entrada)
+            np.minimum(salida, lejos, out=salida)
         distancia = np.where(entrada >= 0, entrada, salida)
         visible = ((entrada <= salida) & (distancia >= 0.15)
                    & (distancia <= 9.0) & (distancia <= distancias[region]))
@@ -89,17 +68,24 @@ def impactos(origen, rayos, cajas, regiones):
     return distancias, objetos
 
 
-def orientacion(pitch, yaw):
+def orientacion(pitch, yaw, roll):
     cp, sp = cos(pitch / 2), sin(pitch / 2)
     cy, sy = cos(yaw / 2), sin(yaw / 2)
-    return Quaternion(x=-sp * sy, y=sp * cy, z=cp * sy, w=cp * cy)
+    cr, sr = cos(roll / 2), sin(roll / 2)
+    return Quaternion(x=cy * cp * sr - sy * sp * cr, y=cy * sp * cr + sy * cp * sr,
+                      z=sy * cp * cr - cy * sp * sr, w=cy * cp * cr + sy * sp * sr)
 
 
-def pose_gafas(x, y, altura, inclinacion, rumbo):
-    pose = TransformStamped(header=Header(frame_id=ODOM), child_frame_id=LINK)
+def pose_gafas(x, y, altura, inclinacion, rumbo, alabeo=0.0, marco=LINK):
+    pose = TransformStamped(header=Header(frame_id=ODOM), child_frame_id=marco)
     pose.transform.translation = Vector3(x=x, y=y, z=ALTURA_SUELO + altura)
-    pose.transform.rotation = orientacion(radians(inclinacion), radians(rumbo))
+    pose.transform.rotation = orientacion(radians(inclinacion), radians(rumbo), radians(alabeo))
     return pose
+
+
+def imagen_rgb(plano, pixeles, cabecera):
+    return Image(header=cabecera, height=plano.alto, width=plano.ancho, encoding='rgb8',
+                 step=plano.ancho * 3, data=pixeles.tobytes())
 
 
 def figura(ns, i, tipo, color):
@@ -145,8 +131,9 @@ def marcadores_escena(escenario, cajas):
 class Escena(Node):
     def __init__(self):
         super().__init__('anda_escena')
-        for parametro, valor in POSE_INICIAL.items():
-            self.declare_parameter(parametro, valor)
+        for ajustes in (POSE, CABEZA, VISTA):
+            declarar(self, ajustes)
+        self.declare_parameter('mostrar_marco', True)
         self.declare_parameter('escenario', 'interior')
         self.declare_parameter('tracking', True)
         self.declare_parameter('reinicio', 0)
@@ -155,9 +142,16 @@ class Escena(Node):
         self.captura = None
         self.mando = None
         self.reinicio = None
+        self.tracking = None
+        self.oscilacion = Oscilacion()
+        self.marcas = []
+        self.corte = None
+        self.optica_pov = None
+        self.pov_anterior = None
         self.paso_anterior = self.get_clock().now()
-        self.rayos = rayos_opticos()
+        self.rayos = CAMARA.rayos()
         self.rayos_link = self.rayos[:, [2, 0, 1]] * [1, -1, -1]
+        self.pixeles_camara = np.arange(CAMARA.ancho * CAMARA.alto).reshape(CAMARA.alto, CAMARA.ancho)
 
         self.tf = TransformBroadcaster(self)
         self.tf_estatico = StaticTransformBroadcaster(self)
@@ -171,11 +165,15 @@ class Escena(Node):
         self.nube = self.create_publisher(PointCloud2, '/anda/sensor/nube', qos_profile_sensor_data)
         self.imagen = self.create_publisher(Image, '/anda/sim/camara/image_raw', 1)
         self.info = self.create_publisher(CameraInfo, '/anda/sim/camara/camera_info', 1)
+        self.pov = self.create_publisher(Image, '/anda/sim/gafas/image_raw', qos_profile_sensor_data)
         estatico = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.escena = self.create_publisher(MarkerArray, '/anda/sim/escena', estatico)
+        self.aviso_reinicio = self.create_publisher(Sello, REINICIO_SEGUIMIENTO, estatico)
+        self.create_subscription(MarkerArray, MARCAS, self.recibir_marcas, estatico)
         self.create_subscription(TwistStamped, MANDO_MARCHA, self.recibir_marcha, 1)
         self.create_timer(0.10, self.publicar)
         self.create_timer(0.033, self.publicar_pose)
+        self.create_timer(0.05, self.publicar_pov)
 
     def cambiar_escena(self, nombre):
         self.escenario = nombre
@@ -220,11 +218,17 @@ class Escena(Node):
         if cambio:
             self.cambiar_escena(escenario)
         reinicio = self.get_parameter('reinicio').value
+        tracking = self.get_parameter('tracking').value
         if cambio or reinicio != self.reinicio:
             x, y, self.rumbo_inicial = POSICIONES_INICIALES[escenario]
             self.posicion = (x, y)
             self.mando = None
-            self.reinicio = reinicio
+            self.oscilacion = Oscilacion()
+        if cambio or reinicio != self.reinicio or tracking != self.tracking:
+            self.corte = self.get_clock().now()
+            self.marcas = []
+            self.aviso_reinicio.publish(self.corte.to_msg())
+        self.reinicio, self.tracking = reinicio, tracking
 
     def recibir_marcha(self, mensaje):
         avance, lateral = mensaje.twist.linear.x, mensaje.twist.linear.y
@@ -232,13 +236,21 @@ class Escena(Node):
             sello = Time.from_msg(mensaje.header.stamp, clock_type=self.get_clock().clock_type)
             self.mando = (sello, max(-1.0, min(1.0, avance)), max(-1.0, min(1.0, lateral)))
 
-    def estado_pose(self):
-        altura, inclinacion, giro = (p.value for p in self.get_parameters(list(POSE_INICIAL)))
+    def estado_base(self):
+        altura, inclinacion, giro = (p.value for p in self.get_parameters(list(POSE)))
         return (*self.posicion, altura, inclinacion, self.rumbo_inicial + giro)
+
+    def estado_pose(self):
+        x, y, altura, inclinacion, rumbo = self.estado_base()
+        ajustes = {p.name: p.value for p in self.get_parameters(list(CABEZA))}
+        lateral, vertical, pitch, yaw, roll = self.oscilacion.desplazamiento(ajustes)
+        angulo = radians(rumbo)
+        return (x - lateral * sin(angulo), y + lateral * cos(angulo), altura + vertical,
+                inclinacion + pitch, rumbo + yaw, roll)
 
     def publicar(self):
         self.sincronizar_escena()
-        if not self.get_parameter('tracking').value:
+        if not self.tracking:
             return
 
         estado = (self.escenario, *self.estado_pose())
@@ -252,7 +264,9 @@ class Escena(Node):
         pose, nube, info, imagen = self.captura
         for mensaje in self.captura:
             mensaje.header.stamp = sello
-        self.tf.sendTransform(pose)
+        rumbo = pose_gafas(*self.estado_base(), marco=RUMBO)
+        rumbo.header.stamp = sello
+        self.tf.sendTransform([pose, rumbo])
         self.nube.publish(nube)
         self.info.publish(info)
         self.imagen.publish(imagen)
@@ -260,53 +274,97 @@ class Escena(Node):
     def publicar_pose(self):
         self.sincronizar_escena()
         ahora = self.get_clock().now()
-        transcurrido = (ahora - self.paso_anterior).nanoseconds / 1e9
+        transcurrido = max(0.0, min(0.10, (ahora - self.paso_anterior).nanoseconds / 1e9))
         self.paso_anterior = ahora
+        anterior = self.posicion
         if self.mando is not None:
             sello, avance, lateral = self.mando
             if (avance or lateral) and 0 <= (ahora - sello).nanoseconds < MANDO_VIGENTE_NS:
                 giro = self.get_parameter('giro_deg').value
                 paso = paso_desde_mirada(avance, lateral, radians(self.rumbo_inicial + giro),
-                                         max(0.0, min(0.10, transcurrido)))
+                                         transcurrido)
                 self.posicion = avanzar(self.posicion, paso, self.cajas[0], self.obstaculos)
-        if self.captura is not None and self.get_parameter('tracking').value:
+        recorrido = hypot(self.posicion[0] - anterior[0], self.posicion[1] - anterior[1])
+        self.oscilacion.avanzar(recorrido, transcurrido, self.get_parameter('temblor_hz').value)
+        if self.tracking:
             pose = pose_gafas(*self.estado_pose())
             pose.header.stamp = ahora.to_msg()
             self.tf.sendTransform(pose)
 
-    def capturar(self, x, y, altura, inclinacion, rumbo):
-        pose = pose_gafas(x, y, altura, inclinacion, rumbo)
+    def renderizar(self, pose, plano, rayos, pixeles):
         origen = xyz(pose.transform.translation)
         rotacion = rotar(np.eye(3), pose.transform.rotation)
-        rayos_mundo = np.einsum('ij,jk->ik', self.rayos_link, rotacion)
-        regiones = regiones_de_imagen(origen, rotacion, self.vertices)
+        rayos_mundo = np.einsum('ij,jk->ik', rayos, rotacion)
+        regiones = plano.regiones(origen, rotacion, self.vertices, pixeles)
         distancias, objetos = impactos(origen, rayos_mundo, self.cajas, regiones)
         validos = objetos >= 0
-        puntos = self.rayos[validos] * distancias[validos, None]
         mundo = origen + rayos_mundo[validos] * distancias[validos, None]
         rgb, clases = self.color_y_clase(objetos[validos], mundo)
+        imagen = np.empty((len(objetos), 3), dtype=np.uint8)
+        imagen[:] = FONDO
+        imagen[validos] = rgb
+        return imagen, validos, distancias[validos], mundo, clases, rgb
+
+    def capturar(self, *estado):
+        pose = pose_gafas(*estado)
+        imagen, validos, distancias, _, clases, rgb = self.renderizar(
+            pose, CAMARA, self.rayos_link, self.pixeles_camara)
+        puntos = self.rayos[validos] * distancias[:, None]
         datos = np.empty(len(puntos), dtype=CLOUD_DTYPE)
         datos['x'], datos['y'], datos['z'] = puntos.T
         datos['label'] = clases
         r, g, b = rgb.astype(np.uint32).T
         datos['rgb'] = (r << 16) | (g << 8) | b
-        imagen = np.empty((len(objetos), 3), dtype=np.uint8)
-        imagen[:] = FONDO
-        imagen[validos] = rgb
-
         cabecera = Header(frame_id=OPTICAL)
         nube = create_cloud(cabecera, CLOUD_FIELDS, datos)
+        fx, fy, cx, cy = CAMARA.fx, CAMARA.fy, CAMARA.cx, CAMARA.cy
         info = CameraInfo(
-            header=cabecera, height=ALTO, width=ANCHO, distortion_model='plumb_bob',
-            d=[0.0] * 5, k=[FX, 0.0, CX, 0.0, FY, CY, 0.0, 0.0, 1.0],
+            header=cabecera, height=CAMARA.alto, width=CAMARA.ancho, distortion_model='plumb_bob',
+            d=[0.0] * 5, k=[fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0],
             r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-            p=[FX, 0.0, CX, 0.0, 0.0, FY, CY, 0.0, 0.0, 0.0, 1.0, 0.0],
+            p=[fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0],
         )
-        rgb = Image(
-            header=cabecera, height=ALTO, width=ANCHO, encoding='rgb8',
-            step=ANCHO * 3, data=imagen.tobytes(),
-        )
-        return pose, nube, info, rgb
+        return pose, nube, info, imagen_rgb(CAMARA, imagen, cabecera)
+
+    def recibir_marcas(self, mensaje):
+        if not self.tracking:
+            return
+        marcas = []
+        ahora = self.get_clock().now()
+        for marca in mensaje.markers:
+            if marca.action != Marker.ADD or len(marca.points) != 2:
+                continue
+            sello = Time.from_msg(marca.header.stamp, clock_type=ahora.clock_type)
+            if sello >= self.corte:
+                caducidad = sello.nanoseconds + VIGENCIA_MARCAS_NS
+                extremos = np.array([(p.x, p.y) for p in marca.points])
+                marcas.append((caducidad, (extremos, marca.color.a, marca.scale.x)))
+        self.marcas = marcas
+
+    def publicar_pov(self):
+        self.sincronizar_escena()
+        if not self.pov.get_subscription_count():
+            return
+        fov, proyeccion, opacidad = (p.value for p in self.get_parameters(list(VISTA)))
+        if self.optica_pov != (fov, proyeccion):
+            self.vista = VistaGafas(fov, proyeccion)
+            self.optica_pov = (fov, proyeccion)
+            self.pov_anterior = None
+        estado = (self.escenario, *self.estado_pose())
+        vista = self.vista
+        if estado != self.pov_anterior:
+            pose = pose_gafas(*estado[1:])
+            fondo, validos, _, mundo, clases, _ = self.renderizar(
+                pose, vista.plano, vista.rayos, vista.pixeles)
+            piso = clases == SUELO
+            self.fondo_pov = fondo, np.flatnonzero(validos)[piso], mundo[piso]
+            self.pov_anterior = estado
+        ahora = self.get_clock().now()
+        marcas = [marca for vence, marca in self.marcas if vence > ahora.nanoseconds]
+        imagen = vista.componer(*self.fondo_pov, marcas, opacidad / 100,
+                                self.get_parameter('mostrar_marco').value)
+        self.pov.publish(imagen_rgb(vista.plano, imagen, Header(
+            stamp=ahora.to_msg(), frame_id=OPTICAL)))
 
 
 def main():

@@ -1,6 +1,6 @@
 """Marcha en el plano y colisiones con las cajas de la escena."""
 
-from math import cos, hypot, sin, sqrt
+from math import cos, exp, hypot, sin, sqrt, tau
 
 
 MANDO_MARCHA = '/anda/movimiento'
@@ -8,6 +8,33 @@ VELOCIDAD_MARCHA = 1.2
 RADIO_PERSONA = 0.24
 ALTURA_MAXIMA_GAFAS = 2.25
 POSICIONES_INICIALES = {'interior': (0.15, 0.0, 0.0), 'exterior': (-0.11, -0.40, 9.8)}
+
+
+class Oscilacion:
+    def __init__(self):
+        self.ciclo = 0.0
+        self.temblor = 0.0
+        self.marcha = 0.0
+
+    def avanzar(self, recorrido, segundos, frecuencia):
+        objetivo = min(1.0, recorrido / (segundos * VELOCIDAD_MARCHA)) if segundos else 0.0
+        self.marcha += (objetivo - self.marcha) * (1.0 - exp(-segundos / 0.13))
+        self.ciclo = (self.ciclo + tau * recorrido / 1.32) % tau
+        self.temblor = (self.temblor + tau * segundos * frecuencia) % tau
+
+    def desplazamiento(self, ajustes):
+        ciclo, temblor, marcha = self.ciclo, self.temblor, self.marcha
+        angular = marcha * ajustes['oscilacion_angular_deg']
+        ruido = ajustes['temblor_deg']
+        lateral = marcha * ajustes['oscilacion_lateral_cm'] / 100 * sin(ciclo)
+        altura = marcha * ajustes['oscilacion_vertical_cm'] / 100 * sin(2 * ciclo)
+        return (
+            lateral + 0.002 * ruido * cos(temblor),
+            altura + 0.001 * ruido * sin(temblor + 0.7),
+            angular * 0.60 * cos(2 * ciclo) + ruido * sin(temblor),
+            angular * 0.65 * sin(ciclo) + ruido * sin(temblor + 1.1),
+            angular * cos(ciclo) + ruido * sin(temblor + 2.0),
+        )
 
 
 def paso_desde_mirada(avance, lateral, rumbo, segundos):

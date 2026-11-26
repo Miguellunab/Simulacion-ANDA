@@ -12,11 +12,11 @@ from rclpy.signals import SignalHandlerOptions
 from python_qt_binding.QtCore import QEvent, Qt, QTimer
 from python_qt_binding.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QVBoxLayout, QWidget,
+    QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .escena import POSE_INICIAL
-from .movimiento import ALTURA_MAXIMA_GAFAS, MANDO_MARCHA
+from .ajustes import ANCLAJE, CABEZA, MODOS, POSE, VISTA
+from .movimiento import MANDO_MARCHA
 
 
 TECLAS_MARCHA = {
@@ -28,30 +28,45 @@ class Controles(QWidget):
     def __init__(self, nodo):
         super().__init__()
         self.nodo = nodo
-        self.cliente = AsyncParameterClient(nodo, '/anda_escena')
+        self.clientes = {equipo: AsyncParameterClient(nodo, '/anda_' + equipo)
+                         for equipo in ('escena', 'lineas')}
         self.marcha = nodo.create_publisher(TwistStamped, MANDO_MARCHA, 1)
         self.enviados = {}
-        self.pendiente = None
+        self.pendientes = {}
         self.deslizadores = {}
         self.teclas_pulsadas = set()
         self.reinicio = 0
 
         self.setWindowTitle('ANDA · Movimiento')
-        self.resize(385, 270)
+        self.resize(425, 335)
         panel = QVBoxLayout(self)
         instrucciones = QLabel('Con este panel activo, usa WASD para caminar\nen la dirección de la mirada.')
         panel.addWidget(instrucciones)
-        formulario = QFormLayout()
-        panel.addLayout(formulario)
+        pestanas = QTabWidget()
+        panel.addWidget(pestanas)
+        formularios = {}
+        for titulo, ajustes in (('Movimiento', POSE), ('Anclaje', ANCLAJE),
+                                ('Cabeza', CABEZA), ('Vista', VISTA)):
+            pagina = QWidget()
+            formulario = QFormLayout(pagina)
+            formularios[titulo] = formulario
+            pestanas.addTab(pagina, titulo)
+            for parametro, ajuste in ajustes.items():
+                self.agregar(formulario, parametro, ajuste)
 
         self.escenario = QComboBox()
         self.escenario.addItem('Interior · Casa', 'interior')
         self.escenario.addItem('Exterior · Parque', 'exterior')
         self.escenario.setCurrentIndex(self.escenario.findData(nodo.get_parameter('escenario').value))
-        formulario.addRow('Escenario', self.escenario)
-        self.agregar(formulario, 'altura_m', 'Altura de las gafas', 0.75, ALTURA_MAXIMA_GAFAS, 'm')
-        self.agregar(formulario, 'inclinacion_deg', 'Mirar hacia abajo', 0, 75, '°')
-        self.agregar(formulario, 'giro_deg', 'Girar la mirada', -180, 180, '°')
+        formularios['Movimiento'].insertRow(0, 'Escenario', self.escenario)
+        self.modo = QComboBox()
+        self.modo.addItem('Anclaje adaptativo', 'anclado')
+        self.modo.addItem('Dinámico original', 'dinamico')
+        self.modo.setCurrentIndex(self.modo.findData(nodo.get_parameter('modo').value))
+        formularios['Anclaje'].insertRow(0, 'Modo de líneas', self.modo)
+        self.marco_pov = QCheckBox('Mostrar borde de proyección')
+        self.marco_pov.setChecked(True)
+        formularios['Vista'].addRow(self.marco_pov)
 
         marcha = QHBoxLayout()
         panel.addLayout(marcha)
@@ -112,17 +127,17 @@ class Controles(QWidget):
             mensaje.twist.linear.y = float(lateral)
         self.marcha.publish(mensaje)
 
-    def agregar(self, formulario, parametro, titulo, minimo, maximo, unidad):
-        escala = 100 if unidad == 'm' else 1
+    def agregar(self, formulario, parametro, ajuste):
+        titulo, defecto, minimo, maximo, unidad, escala = ajuste
         control = QSlider(Qt.Horizontal)
         control.setRange(round(minimo * escala), round(maximo * escala))
-        control.setValue(round(POSE_INICIAL[parametro] * escala))
+        control.setValue(round(defecto * escala))
         control.setAccessibleName(titulo)
         valor = QLabel()
         valor.setMinimumWidth(62)
 
         def mostrar(numero):
-            decimales = 2 if unidad == 'm' else 0
+            decimales = len(str(escala)) - 1
             valor.setText(f'{numero / escala:.{decimales}f} {unidad}')
 
         mostrar(control.value())
@@ -136,8 +151,9 @@ class Controles(QWidget):
     def reiniciar(self):
         self.teclas_pulsadas.clear()
         self.reinicio = monotonic_ns()
-        for parametro, (control, escala) in self.deslizadores.items():
-            control.setValue(round(POSE_INICIAL[parametro] * escala))
+        for parametro, ajuste in POSE.items():
+            control, escala = self.deslizadores[parametro]
+            control.setValue(round(ajuste.defecto * escala))
         self.tracking.setChecked(True)
 
     def actualizar(self):
@@ -145,39 +161,46 @@ class Controles(QWidget):
             self.close()
             return
         rclpy.spin_once(self.nodo, timeout_sec=0)
-        if not self.cliente.services_are_ready():
-            self.estado.setText('Esperando la escena…')
-            self.enviados = {}
-            self.pendiente = None
-            return
         self.publicar_marcha()
-        if self.pendiente is not None:
-            if not self.pendiente.done():
-                return
-            respuesta = self.pendiente.result()
-            self.pendiente = None
-            if respuesta is None or not respuesta.result.successful:
-                self.estado.setText('La escena no aceptó la pose.')
-                self.enviados = {}
-                return
-
-        self.estado.setText('Escena conectada')
         valores = {nombre: control.value() / escala
                    for nombre, (control, escala) in self.deslizadores.items()}
+        lineas = {nombre: valores.pop(nombre) for nombre in ANCLAJE}
+        lineas['modo'] = self.modo.currentData()
         valores['escenario'] = self.escenario.currentData()
         valores['tracking'] = self.tracking.isChecked()
         valores['reinicio'] = self.reinicio
-        if valores != self.enviados:
-            self.pendiente = self.cliente.set_parameters_atomically([
+        valores['mostrar_marco'] = self.marco_pov.isChecked()
+        estados = [self.enviar('escena', valores), self.enviar('lineas', lineas)]
+        self.estado.setText('Simulación conectada' if not any(estados) else ' · '.join(filter(None, estados)))
+
+    def enviar(self, equipo, valores):
+        cliente = self.clientes[equipo]
+        if not cliente.services_are_ready():
+            self.enviados.pop(equipo, None)
+            self.pendientes.pop(equipo, None)
+            return f'Esperando nodo de {equipo}…'
+        pendiente = self.pendientes.get(equipo)
+        if pendiente is not None:
+            if not pendiente.done():
+                return None
+            del self.pendientes[equipo]
+            respuesta = pendiente.result()
+            if respuesta is None or not respuesta.result.successful:
+                self.enviados.pop(equipo, None)
+                return f'El nodo de {equipo} rechazó un ajuste'
+        if valores != self.enviados.get(equipo):
+            self.pendientes[equipo] = cliente.set_parameters_atomically([
                 Parameter(nombre, value=valor) for nombre, valor in valores.items()
             ])
-            self.enviados = valores
+            self.enviados[equipo] = valores
+        return None
 
 
 def main():
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     nodo = rclpy.create_node('anda_controles')
     nodo.declare_parameter('escenario', 'interior')
+    nodo.declare_parameter('modo', MODOS[0])
     if os.getenv('DISPLAY'):
         os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     app = QApplication([])

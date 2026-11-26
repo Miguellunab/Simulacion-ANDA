@@ -1,6 +1,6 @@
 # ANDA · Simulador de marcas de paso
 
-ANDA simula unas gafas en ROS 2 Jazzy y muestra en RViz marcas sobre el piso visible. Puedes recorrer una casa o un parque, girar la mirada y ver cómo cambian las marcas al acercarte a paredes, muebles y bordes del sendero.
+ANDA simula unas gafas en ROS 2 Jazzy y dibuja marcas sobre el piso transitable. Puedes recorrer una casa o un parque y avanzar sobre marcas fijas en el suelo. Un giro sostenido permite orientar las próximas marcas hacia otro corredor.
 
 ## Inicio rápido
 
@@ -28,7 +28,15 @@ El comando abre la casa. Para empezar en el parque, ejecuta `ros2 launch anda_si
 | **Mirar hacia abajo** y **Altura de las gafas** | Ajustar el punto de vista de la cámara. |
 | **Volver al inicio** | Recuperar la pose inicial del escenario. |
 
-Mantén el foco en **ANDA · Movimiento** para usar el teclado. Puedes caminar en diagonal y pisar el césped. Las paredes y los objetos frenan el movimiento. **Vista de las gafas** muestra desde RViz las marcas calculadas sobre el piso que la cámara observa.
+Mantén el foco en **ANDA · Movimiento** para usar el teclado. Puedes caminar en diagonal y pisar el césped. Las paredes y los objetos frenan el movimiento.
+
+En **Anclaje**, alterna entre **Anclaje adaptativo** y **Dinámico original**. El primero retira las marcas al rebasarlas y añade otras adelante. Con los ajustes iniciales, los giros de hasta 10° quedan en la zona muerta. Un giro superior a 20° durante unos 400 ms permite evaluar otro camino. Si se confirma un corredor, las marcas cambian de opacidad de forma escalonada en sus posiciones originales.
+
+En **Cabeza**, ajusta la oscilación vertical, lateral y angular durante la marcha y la intensidad y frecuencia del temblor. En **Vista**, ajusta los campos visuales, el borde de proyección y la opacidad de las marcas.
+
+**Vista de las gafas** muestra el entorno desde el punto de vista de la persona en RViz. Solo la región central proyecta marcas. Está modelada con el FOV de 52° anunciado para la VITURE Luma Ultra, interpretado como diagonal. La vista 3D de RViz permite inspeccionar las marcas desde fuera y **Cámara RGB sintética** muestra el sensor. [Especificaciones de VITURE](https://www.viture.com/en-US/academy/xr-glasses/luma-series)
+
+Para iniciar directamente en el modo original, ejecuta `ros2 launch anda_sim suelo.launch.py modo:=dinamico`.
 
 ## Estructura
 

@@ -12,7 +12,7 @@ Visualization Manager:
       Topic:
         Value: /anda/sim/escena
         Durability Policy: Transient Local
-    - Class: rviz_default_plugins/Marker
+    - Class: rviz_default_plugins/MarkerArray
       Name: Líneas ANDA
       Enabled: true
       Topic:
@@ -26,12 +26,15 @@ Visualization Manager:
       Topic:
         Value: /anda/sensor/nube
         Reliability Policy: Best Effort
-    - Class: rviz_default_plugins/Camera
+    - Class: rviz_default_plugins/Image
       Name: Vista de las gafas
       Enabled: true
-      Image Rendering: background
-      Visibility:
-        Pose de las gafas: false
+      Topic:
+        Value: /anda/sim/gafas/image_raw
+        Reliability Policy: Best Effort
+    - Class: rviz_default_plugins/Image
+      Name: Cámara RGB sintética
+      Enabled: false
       Topic:
         Value: /anda/sim/camara/image_raw
     - Class: rviz_default_plugins/TF

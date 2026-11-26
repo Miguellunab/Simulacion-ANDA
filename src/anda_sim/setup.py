@@ -12,6 +12,7 @@ setup(
         ('share/anda_sim/config', ['config/suelo.rviz']),
     ],
     install_requires=['setuptools'],
+    tests_require=['pytest'],
     maintainer='Miguel',
     maintainer_email='Miguel@todo.todo',
     description='Simulación de líneas ancladas al suelo para ANDA.',

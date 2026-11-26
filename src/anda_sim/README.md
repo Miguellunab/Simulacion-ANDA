@@ -4,11 +4,20 @@ El paquete simula la pose y la cámara de unas gafas en ROS 2 Jazzy. Consulta el
 
 ## Cómo funciona
 
-El panel envía la dirección de marcha a `/anda/movimiento`. El nodo de escena aplica las colisiones, actualiza la pose y publica una nube etiquetada en `/anda/sensor/nube`. `lineas.py` usa esa nube y TF para trazar marcas en una franja continua de piso visible delante de las gafas. RViz muestra el resultado desde fuera y en **Vista de las gafas**.
+El panel envía la dirección de marcha a `/anda/movimiento`. La escena calcula las colisiones a partir de la posición de la persona. El balanceo de la cabeza se basa en la distancia recorrida y disminuye cuando la persona se detiene. El temblor puede seguir activo en reposo. La escena publica el TF de la cámara con esos desplazamientos y ángulos, y publica `anda_rumbo` al tiempo de captura con la posición y el rumbo nominales.
 
-En la casa, las marcas se ajustan al piso visible alrededor de paredes y muebles. En el parque, el césped estrecha las marcas a lo ancho del sendero. Desde el centro de un tramo recto, girar hacia el césped hace desaparecer las marcas. Al mirar atrás por el sendero, vuelven a aparecer.
+Los dos modos usan la nube etiquetada de `/anda/sensor/nube` y el mismo trazado de corredor. La rejilla de 16 cm selecciona filas contiguas de suelo confirmado y propone marcas transversales cada 64 cm. En la casa, las marcas se ajustan al piso visible alrededor de paredes y muebles. En el parque, el césped estrecha las marcas a lo ancho del sendero.
 
-El cálculo supone piso plano. Las áreas ocultas o sin observaciones pueden dejar tramos vacíos. Si desmarcas **Seguimiento activo** en el panel, las marcas expiran.
+- **Dinámico** vuelve a calcular extremos con el origen y la dirección de la cámara en cada captura.
+- **Anclado** fija una rejilla en `odom` para el trayecto. La ventana de búsqueda avanza por múltiplos de la rejilla. Los extremos de una marca conservan sus coordenadas hasta que se rebasa o se invalida. Para extender el trayecto se necesita suelo confirmado por una captura reciente.
+
+El giro compara el rumbo nominal con el del trayecto. La confirmación acumula tiempo sobre 20°. Entre ese umbral y la zona muerta la confirmación se pausa. Volver a la zona muerta o invertir el sentido del giro reinicia la cuenta. Tras confirmar un corredor nuevo, se escalonan la aparición y el desvanecimiento de las marcas.
+
+El cálculo supone piso plano. Una marca ya confirmada puede quedar fuera de la cámara y persistir en el mundo. La evidencia de superficies no transitables en su huella o acceso la invalida de inmediato. El aviso de reinicio, cambio de escena o pérdida explícita de seguimiento en `/anda/reinicio_seguimiento` limpia los anclajes al recibirse. Si dejan de llegar capturas utilizables, el límite de vigencia es 350 ms desde la última captura válida.
+
+## Primera persona
+
+`/anda/sim/gafas/image_raw` muestra una vista monocular con 96° horizontales de entorno por defecto. La detección conserva la cámara sintética de aproximadamente 83° horizontales y 55° verticales en `/anda/sim/camara/image_raw`. La apertura de las pantallas se calcula aparte como 52° diagonales a 16:10, unos 45° horizontales y 29° verticales. El renderizador dibuja las marcas sobre los impactos visibles de los rayos con el piso dentro de esa apertura. El borde de ayuda se puede ocultar desde el panel.
 
 ## Diagnóstico
 
@@ -16,10 +25,15 @@ Agrega `rviz:=false` al launch para ejecutar los nodos sin la interfaz gráfica.
 
 ```bash
 ROS_DOMAIN_ID=40 ros2 topic list
-ROS_DOMAIN_ID=40 ros2 topic echo /anda/lineas --once --field points
+ROS_DOMAIN_ID=40 ros2 topic echo /anda/lineas --once --field markers
+ROS_DOMAIN_ID=40 ros2 param set /anda_lineas modo dinamico
 ```
 
 También puedes fijar el dominio con `dominio_ros:=40` al arrancar. El panel y RViz lo reciben automáticamente.
+
+`/anda/lineas` publica un `visualization_msgs/MarkerArray` con ID y opacidad por marca. Cada publicación incluye las marcas visibles y las acciones de borrado pendientes para RViz.
+
+Las pruebas de anclaje y proyección se ejecutan con `colcon test --packages-select anda_sim`.
 
 ## Qué puedes modificar
 
@@ -28,9 +42,12 @@ También puedes fijar el dominio con `dominio_ros:=40` al arrancar. El panel y R
 | [mundos.py](anda_sim/mundos.py) | Dimensiones, colores, muebles y obstáculos. El sendero exterior usa una huella de pavimento común para la malla de RViz y la cámara. |
 | [recorridos.py](anda_sim/recorridos.py) | Curvas que definen la forma del sendero exterior. |
 | [movimiento.py](anda_sim/movimiento.py) | Movimiento relativo a la mirada y colisiones con las cajas y el perímetro del escenario. |
-| [controles.py](anda_sim/controles.py) | Panel de movimiento y ajustes de la mirada. |
+| [controles.py](anda_sim/controles.py) | Panel de movimiento, cabeza, anclaje y vista. |
 | [escena.py](anda_sim/escena.py) | Pose, RGB, calibración, impactos de rayos y clases simuladas. |
-| [lineas.py](anda_sim/lineas.py) | Calcula las marcas a partir de la nube etiquetada y de la pose de las gafas. |
+| [corredor.py](anda_sim/corredor.py) | Detección del corredor y propuesta de marcas. |
+| [anclaje.py](anda_sim/anclaje.py) | Trayecto en coordenadas del mundo, histéresis y transiciones. |
+| [lineas.py](anda_sim/lineas.py) | Sincronización de nube y TF, modo activo y publicación de marcas. |
+| [proyeccion.py](anda_sim/proyeccion.py) | Óptica y composición del POV de las gafas. |
 | [suelo.launch.py](launch/suelo.launch.py) | Inicio de los nodos, argumentos y aislamiento del dominio ROS. |
 | [suelo.rviz](config/suelo.rviz) | Tópicos y vistas que muestra RViz. |
 
