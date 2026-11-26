@@ -1,0 +1,61 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Escena
+      Enabled: true
+      Topic:
+        Value: /anda/sim/escena
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Marker
+      Name: Líneas ANDA
+      Enabled: true
+      Topic:
+        Value: /anda/lineas
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Nube de la cámara
+      Enabled: false
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Topic:
+        Value: /anda/sensor/nube
+        Reliability Policy: Best Effort
+    - Class: rviz_default_plugins/Camera
+      Name: Vista de las gafas
+      Enabled: true
+      Image Rendering: background
+      Topic:
+        Value: /anda/sim/camara/image_raw
+    - Class: rviz_default_plugins/TF
+      Name: Pose de las gafas
+      Enabled: true
+      Show Arrows: false
+      Show Axes: true
+      Show Names: false
+  Enabled: true
+  Global Options:
+    Background Color: 27; 33; 44
+    Fixed Frame: odom
+    Frame Rate: 30
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 21.5
+      Focal Point:
+        X: 5.5
+        Y: 0
+        Z: 0.25
+      Pitch: 0.87
+      Yaw: 3.85
+Window Geometry:
+  Width: 1150
+  Height: 740
