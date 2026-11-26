@@ -1,0 +1,42 @@
+# ANDA · Simulador de marcas de paso
+
+ANDA simula unas gafas en ROS 2 Jazzy y muestra en RViz marcas sobre el piso visible. Puedes recorrer una casa o un parque, girar la mirada y ver cómo cambian las marcas al acercarte a paredes, muebles y bordes del sendero.
+
+## Inicio rápido
+
+Necesitas un entorno Linux con **ROS 2 Jazzy**, `rosdep` inicializado, `colcon` y acceso a una sesión gráfica para RViz. Si ya tienes el contenedor `ros-jazzy` en Fedora, ejecuta estos pasos dentro de él. [Guía oficial del espacio de trabajo de ROS 2](https://github.com/ros2/ros2_documentation/blob/jazzy/source/Tutorials/Beginner-Client-Libraries/Creating-A-Workspace/Creating-A-Workspace.rst)
+
+```bash
+git clone https://github.com/Miguellunab/Simulacion-ANDA.git
+cd Simulacion-ANDA
+source /opt/ros/jazzy/setup.bash
+rosdep install --from-paths src/anda_sim --ignore-src --rosdistro jazzy -y
+colcon build --symlink-install --packages-select anda_sim
+source install/setup.bash
+ros2 launch anda_sim suelo.launch.py
+```
+
+El comando abre la casa. Para empezar en el parque, ejecuta `ros2 launch anda_sim suelo.launch.py escenario:=exterior`. También puedes cambiar de escenario desde el panel **ANDA · Movimiento**.
+
+## Controles
+
+| Control | Acción |
+| --- | --- |
+| **W / S** | Avanzar o retroceder según la dirección de la mirada. |
+| **A / D** | Desplazarte a izquierda o derecha. |
+| **Girar la mirada** | Mirar hacia los lados o hacia atrás. |
+| **Mirar hacia abajo** y **Altura de las gafas** | Ajustar el punto de vista de la cámara. |
+| **Volver al inicio** | Recuperar la pose inicial del escenario. |
+
+Mantén el foco en **ANDA · Movimiento** para usar el teclado. Puedes caminar en diagonal y pisar el césped. Las paredes y los objetos frenan el movimiento. **Vista de las gafas** muestra desde RViz las marcas calculadas sobre el piso que la cámara observa.
+
+## Estructura
+
+| Ubicación | Contenido |
+| --- | --- |
+| [`src/anda_sim/`](src/anda_sim/) | Paquete ROS 2, guía técnica y diagnóstico. |
+| [`src/anda_sim/anda_sim/`](src/anda_sim/anda_sim/) | Escena sintética, sensor, movimiento y generación de marcas. |
+| [`src/anda_sim/launch/`](src/anda_sim/launch/) | Arranque de los nodos y de RViz. |
+| [`src/anda_sim/config/`](src/anda_sim/config/) | Configuración de RViz. |
+| [`docs/integracion-gafas.md`](docs/integracion-gafas.md) | Propuesta para conectar sensores de unas gafas reales. |
+| [`AGENTS.md`](AGENTS.md) | Instrucciones para trabajar en el repositorio. |
