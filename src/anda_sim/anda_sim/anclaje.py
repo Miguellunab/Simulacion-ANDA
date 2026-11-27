@@ -56,13 +56,14 @@ class Trayecto:
     def local(self, puntos):
         return np.einsum('...i,ij->...j', puntos[..., :2] - self.origen[:2], self.ejes)
 
-    def candidatas(self, puntos, clases, posicion, estilo, plano, ruta=None):
+    def candidatas(self, puntos, clases, posicion, estilo, plano, ruta=None, trazador=None):
         # Mueve la ventana por múltiplos de la separación sin alterar su fase.
         frente = self.local(posicion)[0]
         fila = floor(frente / estilo.separacion)
         base = self.origen.copy()
         base[:2] += self.ejes @ [fila * estilo.separacion, self.lateral]
-        extremos = trazar(puntos, clases, base, self.ejes[:, 0], estilo, plano, posicion, ruta)
+        funcion = trazar if trazador is None else trazador
+        extremos = funcion(puntos, clases, base, self.ejes[:, 0], estilo, plano, posicion, ruta)
         for a, b in zip(extremos[::2], extremos[1::2]):
             local = self.local(np.array([a, b]))
             indice = round((local[0, 0] + CELDA / 2) / estilo.separacion)
@@ -118,7 +119,7 @@ class Anclaje:
         self.ruta = []
 
     def actualizar(self, puntos, clases, posicion, frente, captura, ajustes, plano=None,
-                   presentacion=None):
+                   presentacion=None, trazador=None):
         ahora = captura if presentacion is None else presentacion
         if hypot(*frente[:2]) < 1e-6:
             return
@@ -141,7 +142,8 @@ class Anclaje:
 
         if self.confirmar_giro(rumbo, captura, ajustes) and len(suelos):
             nuevo = Trayecto(posicion, rumbo, np.median(suelos))
-            self.extender(nuevo, puntos, clases, posicion, obstaculos, ahora, ajustes, plano)
+            self.extender(nuevo, puntos, clases, posicion, obstaculos, ahora, ajustes, plano,
+                          trazador=trazador)
             if nuevo.marcas:
                 self.adoptar(nuevo, ahora, ajustes)
                 self.sentido_giro = 0
@@ -156,11 +158,12 @@ class Anclaje:
             paralelo = Trayecto(trayecto.origen, trayecto.rumbo, trayecto.nivel, lateral)
             reutilizables = {marca.fila: marca for marca in trayecto.marcas}
             self.extender(paralelo, puntos, clases, posicion, obstaculos, ahora, ajustes, plano,
-                          reutilizables)
+                          reutilizables, trazador=trazador)
             if paralelo.marcas:
                 self.adoptar(paralelo, ahora, ajustes)
                 return
-        self.extender(self.trayecto, puntos, clases, posicion, obstaculos, ahora, ajustes, plano)
+        self.extender(self.trayecto, puntos, clases, posicion, obstaculos, ahora, ajustes, plano,
+                      trazador=trazador)
 
     def confirmar_giro(self, rumbo, ahora, ajustes):
         delta = (rumbo - self.trayecto.rumbo + 180.0) % 360.0 - 180.0
@@ -188,9 +191,10 @@ class Anclaje:
         return self.tiempo_giro >= ajustes['espera_giro_ms'] / 1000
 
     def extender(self, trayecto, puntos, clases, posicion, obstaculos, ahora, ajustes, plano,
-                 reutilizables=None):
+                 reutilizables=None, trazador=None):
         if plano is not None:
-            self.renovar(trayecto, puntos, clases, posicion, ahora, ajustes, plano, reutilizables)
+            self.renovar(trayecto, puntos, clases, posicion, ahora, ajustes, plano, reutilizables,
+                         trazador)
             return
         persona = trayecto.local(posicion)
         referencia = persona
@@ -200,7 +204,7 @@ class Anclaje:
         # marcas existentes. Se pueden poblar con la misma fase de la rejilla.
         candidatas = {fila: (mundo, local)
                       for fila, mundo, local in trayecto.candidatas(
-                          puntos, clases, posicion, self.estilo, plano)
+                          puntos, clases, posicion, self.estilo, plano, trazador=trazador)
                       if local[0, 0] > persona[0] and fila not in existentes}
         entrada = ajustes['entrada_ms'] / 1000
         nuevas = 0
@@ -227,7 +231,8 @@ class Anclaje:
             referencia = (local[0, 0], local[:, 1].mean())
         trayecto.marcas = seguras
 
-    def renovar(self, trayecto, puntos, clases, posicion, ahora, ajustes, plano, reutilizables):
+    def renovar(self, trayecto, puntos, clases, posicion, ahora, ajustes, plano, reutilizables,
+                trazador=None):
         """Revalida cada huella frente al corredor de la captura actual."""
         ruta = []
         anteriores = dict(reutilizables or {})
@@ -236,7 +241,7 @@ class Anclaje:
         seguras = []
         nuevas = 0
         for fila, mundo, local in trayecto.candidatas(
-                puntos, clases, posicion, self.estilo, plano, ruta):
+                puntos, clases, posicion, self.estilo, plano, ruta, trazador=trazador):
             anterior = anteriores.get(fila)
             if anterior is not None:
                 altura = plano.altura(np.asarray(anterior.mundo)[:, :2])

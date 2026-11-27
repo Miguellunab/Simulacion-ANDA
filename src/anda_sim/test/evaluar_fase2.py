@@ -15,7 +15,7 @@ from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
-from anda_sim.ajustes import POSE, SENSORES
+from anda_sim.ajustes import PERCEPTORES, POSE, SENSORES
 from anda_sim.evaluacion import dividir
 from anda_sim.geometria import (
     METRICAS_LINEAS, METRICAS_SENSOR, METRICAS_SUELO, REINICIO_SEGUIMIENTO,
@@ -54,6 +54,7 @@ CASOS.update({
     'laboratorio_marcha': {'escenario': 'laboratorio'},
     'laboratorio_mirada_lateral': {'escenario': 'laboratorio', 'marcha_independiente': True,
                                   'giro_deg': 28.0},
+    'laboratorio_patas': {'escenario': 'laboratorio', 'giro_deg': 32.0},
     'laboratorio_ruido': {'escenario': 'laboratorio', 'ruido_cm': 2.0, 'perdida_pct': 35.0},
     'laboratorio_ideal': {'escenario': 'laboratorio', 'camara': 'ideal'},
     'parque_con_cesped': {'escenario': 'exterior'},
@@ -89,7 +90,7 @@ class Ensayo(Node):
         if not respuesta.successful:
             raise RuntimeError(f'{cliente.remote_node_name} rechazó el ajuste: {respuesta.reason}')
 
-    def ensayo(self, nombre, cambios, numero, segundos):
+    def ensayo(self, nombre, cambios, numero, segundos, perceptor='codex', memoria_6dof=True):
         escena = {clave: ajuste.defecto for clave, ajuste in (SENSORES | POSE).items()}
         escena.update(escenario='interior', camara='percepcion', reinicio=numero, semilla=42)
         if 'rumbo_marcha_deg' in POSE:
@@ -98,6 +99,9 @@ class Ensayo(Node):
         lineas = {'modo': 'dinamico' if nombre.endswith('_dinamico') else 'anclado'}
         if 'rumbo_marcha_deg' in POSE:
             lineas['exigir_cesped'] = nombre in ('camuflaje_con_cesped_exigido', 'parque_con_cesped')
+        if perceptor in PERCEPTORES:
+            lineas['perceptor'] = perceptor
+            lineas['memoria_6dof'] = memoria_6dof
         self.aplicar(self.lineas, lineas)
         inicio_ros = self.get_clock().now().nanoseconds
         for muestras in self.datos.values():
@@ -206,6 +210,10 @@ def main():
     opciones.add_argument('--casos', nargs='+', choices=list(CASOS), default=list(CASOS))
     opciones.add_argument('--comparables', action='store_true',
                           help='Ejecuta solo los casos disponibles en la etiqueta anda-fase-2.')
+    opciones.add_argument('--perceptor', choices=('codex', 'fase2c', 'ambos'), default='fase2c',
+                          help='Perceptor a evaluar contra suelo.launch.py.')
+    opciones.add_argument('--sin-memoria', action='store_true',
+                          help='Desactiva la memoria espacial 6DoF al evaluar fase2c.')
     args = opciones.parse_args()
     rclpy.init()
     nodo = Ensayo()
@@ -217,10 +225,17 @@ def main():
         if any(grafo[nombre] > 1 for nombre in ('anda_escena', 'anda_lineas', 'anda_evaluacion')):
             raise RuntimeError('Hay varias instancias de ANDA en el dominio ROS.')
         seleccion = [n for n in args.casos if not args.comparables or n in CASOS_COMUNES]
+        motores = ('codex', 'fase2c') if args.perceptor == 'ambos' else (args.perceptor,)
         inicio = monotonic_ns()
-        for numero, nombre in enumerate(seleccion):
-            resultado = nodo.ensayo(nombre, CASOS[nombre], inicio + numero, args.segundos)
-            print(json.dumps({nombre: resultado}, ensure_ascii=False), flush=True)
+        paso = 0
+        for motor in motores:
+            mem = False if (motor == 'fase2c' and args.sin_memoria) else True
+            for nombre in seleccion:
+                resultado = nodo.ensayo(nombre, CASOS[nombre], inicio + paso, args.segundos,
+                                        perceptor=motor, memoria_6dof=mem)
+                paso += 1
+                clave = f'{motor}:{nombre}' if args.perceptor == 'ambos' else nombre
+                print(json.dumps({clave: resultado}, ensure_ascii=False), flush=True)
     finally:
         nodo.destroy_node()
         rclpy.shutdown()

@@ -7,6 +7,12 @@
 - `escena.py` publica la cámara sintética y su pose. `movimiento.py` calcula la marcha y las colisiones. `lineas.py` genera las marcas para ambos escenarios usando la nube etiquetada y TF.
 - Documenta los cambios de uso en el README principal, los detalles técnicos del simulador en `src/anda_sim/README.md` y la integración con hardware en `docs/`.
 
+## Colaboración entre agentes (Codex y Antigravity)
+
+- Codex y Antigravity trabajan en este proyecto como agentes hermanos con capacidades complementarias, sin competir entre sí. En distintas fases uno continuará el desarrollo donde el otro lo dejó, combinando las mejores soluciones de ambos.
+- Cada agente debe trabajar en su propia rama (`codex/...`, `antigravity/...`) y preferiblemente en un worktree separado, preservando intactos los commits y ramas del compañero y sin fusionar con `main` hasta que se revisen los resultados conjuntamente con el usuario.
+- Al evaluar o integrar cambios entre agentes, compara las alternativas bajo los mismos escenarios, semillas, parámetros y métricas, y documenta explícitamente qué soluciones se conservaron, cuáles se mejoraron y cuáles se descartaron con su justificación técnica.
+
 ## Verificación
 
 Para cambios de código, compila desde la raíz en un entorno con ROS 2 Jazzy.

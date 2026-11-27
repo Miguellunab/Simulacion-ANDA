@@ -2,7 +2,7 @@
 
 ANDA simula unas gafas en ROS 2 Jazzy y dibuja marcas sobre el piso transitable. Puedes recorrer una casa, un parque o un laboratorio y avanzar sobre marcas fijas en el suelo. Un giro sostenido permite orientar las próximas marcas hacia otro corredor.
 
-La **fase 2B** distingue suelo, espacio ocupado y espacio desconocido. Incluye marcha independiente de la mirada, detección de rampas y métricas de continuidad. Las etiquetas `anda-fase-1` (`e9f42e1`) y `anda-fase-2` (`e4aebb8`) permiten consultar las versiones de referencia. Puedes abrir la fase 2 anterior junto a la actual con `git worktree add --detach ../anda-fase-2-base anda-fase-2` y compilarla desde ese directorio.
+La **fase 2C** (rama `antigravity/anda-fase-2c`) integra percepción geométrica guiada por gravedad, filtro óptico sin índice de píxel, detección estadística de escalones bajos y memoria espacial local 6DoF dentro de la arquitectura de fase 2B (`codex/anda-fase-2`), incorporando en Qt un selector para comparar ambos perceptores en las mismas condiciones. Las etiquetas `anda-fase-1` (`e9f42e1`) y `anda-fase-2` (`e4aebb8`) permiten consultar las versiones de referencia. Puedes abrir la fase 2 anterior junto a la actual con `git worktree add --detach ../anda-fase-2-base anda-fase-2` y compilarla desde ese directorio.
 
 ## Inicio rápido
 
@@ -11,7 +11,7 @@ Necesitas un entorno Linux con **ROS 2 Jazzy**, `rosdep` inicializado, `colcon` 
 ```bash
 git clone https://github.com/Miguellunab/Simulacion-ANDA.git
 cd Simulacion-ANDA
-git switch codex/anda-fase-2
+git switch antigravity/anda-fase-2c
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src/anda_sim --ignore-src --rosdistro jazzy -y
 colcon build --symlink-install --packages-select anda_sim
@@ -38,11 +38,11 @@ En **Anclaje**, alterna entre **Anclaje adaptativo** y **Dinámico por captura**
 
 En **Líneas**, elige color, grosor, longitud máxima, separación, cantidad del corredor y vigencia desde la captura. Durante un fundido pueden verse las marcas entrantes y salientes a la vez. En **Cabeza**, ajusta la oscilación y el temblor. En **Vista**, ajusta los campos visuales, la opacidad, el borde cian y la oclusión.
 
-En **Cámara**, ajusta la tolerancia base, la pendiente máxima y la altura de cámara esperada. El filtro verde bloquea el césped por color. **Exigir evidencia de césped para confirmar el sendero** hace que el detector se abstenga cuando carece de ese contraste observable. En **Sensores**, puedes degradar profundidad, cadencia, latencia y seguimiento. El camuflaje del césped permite probar el caso en que ambas superficies se parecen. En **Métricas**, observa la precisión, recuperación, latencia, errores de pose y huella no transitable.
+En **Cámara**, elige **Algoritmo** (`Fase 2C · Híbrido + memoria 6DoF` o `Codex · Fase 2B`), activa o desactiva **Memoria espacial 6DoF**, y ajusta la tolerancia base, la pendiente máxima y la altura de cámara esperada. El filtro verde bloquea el césped por color. **Exigir evidencia de césped para confirmar el sendero** hace que el detector se abstenga cuando carece de ese contraste observable. En **Sensores**, puedes degradar profundidad, cadencia, latencia y seguimiento. El camuflaje del césped permite probar el caso en que ambas superficies se parecen. En **Métricas**, observa el algoritmo activo, precisión, recuperación, latencia, errores de pose y huella no transitable.
 
 **Vista de las gafas** muestra el fondo desde la pose real simulada y proyecta las marcas desde la estimación disponible. La oclusión por profundidad está activa inicialmente. Desactívala para inspeccionar marcas que el renderizador oculta detrás de objetos. La auditoría de la huella mide las marcas emitidas en ambos casos. **Cámara RGB sintética** muestra la imagen capturada. [Especificaciones de VITURE](https://www.viture.com/en-US/academy/xr-glasses/luma-series)
 
-Para iniciar en modo dinámico, ejecuta `ros2 launch anda_sim suelo.launch.py modo:=dinamico`.
+Para iniciar en modo dinámico o elegir perceptor desde el arranque, ejecuta `ros2 launch anda_sim suelo.launch.py modo:=dinamico` o `ros2 launch anda_sim suelo.launch.py perceptor:=codex`.
 Puedes ejecutar con `rviz:=false` para recopilar métricas en consola, o añadir `qt:=true` para abrir solo el panel.
 
 ## Estructura
@@ -54,6 +54,7 @@ Puedes ejecutar con `rviz:=false` para recopilar métricas en consola, o añadir
 | [`src/anda_sim/launch/`](src/anda_sim/launch/) | Arranque de los nodos y de RViz. |
 | [`src/anda_sim/config/`](src/anda_sim/config/) | Configuración de RViz. |
 | [`docs/integracion-gafas.md`](docs/integracion-gafas.md) | Propuesta para conectar sensores de unas gafas reales. |
+| [`docs/evaluacion-fase-2c.md`](docs/evaluacion-fase-2c.md) | Comparativa Codex vs. Fase 2C, memoria 6DoF y benchmark reproducible. |
 | [`docs/evaluacion-fase-2b.md`](docs/evaluacion-fase-2b.md) | Comparación, casos geométricos y límites de la fase 2B. |
 | [`docs/evaluacion-fase-2.md`](docs/evaluacion-fase-2.md) | Referencia de los ensayos originales de la fase 2. |
 | [`AGENTS.md`](AGENTS.md) | Instrucciones para trabajar en el repositorio. |

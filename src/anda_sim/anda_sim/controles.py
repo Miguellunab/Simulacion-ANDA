@@ -18,7 +18,9 @@ from python_qt_binding.QtWidgets import (
 )
 from std_msgs.msg import String
 
-from .ajustes import ANCLAJE, CABEZA, CAMARAS, LINEAS, MODOS, PERCEPCION, POSE, SENSORES, VISTA
+from .ajustes import (
+    ANCLAJE, CABEZA, CAMARAS, LINEAS, MODOS, PERCEPCION, PERCEPTORES, POSE, SENSORES, VISTA,
+)
 from .geometria import COLOR_MARCA, METRICAS_LINEAS, METRICAS_SENSOR, METRICAS_SUELO
 from .movimiento import MANDO_MARCHA
 
@@ -91,6 +93,18 @@ class Controles(QWidget):
         self.camara.addItem('Ideal · Etiquetas de referencia', 'ideal')
         self.camara.setCurrentIndex(self.camara.findData(nodo.get_parameter('camara').value))
         formularios['Cámara'].insertRow(0, 'Cámara', self.camara)
+        self.perceptor = QComboBox()
+        self.perceptor.addItem('Fase 2C · Híbrido + memoria 6DoF', 'fase2c')
+        self.perceptor.addItem('Codex · Fase 2B', 'codex')
+        self.perceptor.setCurrentIndex(
+            max(0, self.perceptor.findData(nodo.get_parameter('perceptor').value)))
+        formularios['Cámara'].insertRow(1, 'Algoritmo', self.perceptor)
+        self.memoria_6dof = QCheckBox('Memoria espacial 6DoF')
+        self.memoria_6dof.setChecked(True)
+        self.memoria_6dof.setEnabled(self.perceptor.currentData() == 'fase2c')
+        self.perceptor.currentIndexChanged.connect(
+            lambda: self.memoria_6dof.setEnabled(self.perceptor.currentData() == 'fase2c'))
+        formularios['Cámara'].insertRow(2, self.memoria_6dof)
         self.filtro_verde = QCheckBox('Excluir superficies con predominio de verde')
         self.filtro_verde.setChecked(True)
         formularios['Cámara'].addRow(self.filtro_verde)
@@ -241,9 +255,11 @@ class Controles(QWidget):
             return '—' if numero is None else f'{numero * factor:.1f} {unidad}'
 
         seguimiento = 'Activo' if sensor.get('seguimiento') else 'Interrumpido'
+        mem_txt = 'sí' if lineas.get('memoria_6dof') else 'no'
         self.lecturas.setText('\n'.join((
             f'Seguimiento: {seguimiento}   ·   Marcas: {lineas.get("marcas", "—")}',
-            f'Procesamiento: {lineas.get("estado", "—").replace("_", " ")}',
+            f'Percepción: {lineas.get("perceptor", "—")} (mem 6DoF: {mem_txt})   ·   '
+            f'Estado: {lineas.get("estado", "—").replace("_", " ")}',
             'Precisión / recuperación de suelo: '
             f'{valor(suelo, "precision", "%", 100)} / {valor(suelo, "recall_total", "%", 100)}',
             f'Latencia de la última captura: {valor(lineas, "ultima_latencia_ms", "ms")}',
@@ -264,6 +280,8 @@ class Controles(QWidget):
                    for nombre, (control, escala) in self.deslizadores.items()}
         lineas = {nombre: valores.pop(nombre) for nombre in ANCLAJE | LINEAS | PERCEPCION}
         lineas['modo'] = self.modo.currentData()
+        lineas['perceptor'] = self.perceptor.currentData()
+        lineas['memoria_6dof'] = self.memoria_6dof.isChecked()
         lineas['color'] = self.color.name()
         lineas['filtro_verde'] = self.filtro_verde.isChecked()
         lineas['exigir_cesped'] = self.exigir_cesped.isChecked()
@@ -308,6 +326,7 @@ def main():
     nodo.declare_parameter('escenario', 'interior')
     nodo.declare_parameter('modo', MODOS[0])
     nodo.declare_parameter('camara', CAMARAS[0])
+    nodo.declare_parameter('perceptor', PERCEPTORES[0])
     if os.getenv('DISPLAY'):
         os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     app = QApplication([])

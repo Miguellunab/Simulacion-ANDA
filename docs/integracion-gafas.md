@@ -21,7 +21,9 @@ Las cámaras estéreo y la cámara frontal tienen flujos distintos. Antes de fus
 
 ### 2. Combinar máscara RGB y profundidad
 
-La fase 2B ajusta un plano base orientado por la gravedad, valida rampas ascendentes por contacto observado e identifica zonas ambiguas entre suelo y obstáculos. La configuración incorpora la altura de montaje esperada. Un experimento posterior puede sustituir ese veto por segmentación semántica y medir cuánto mejora el reconocimiento de piso, césped y obstáculos en capturas propias. La salida sería una máscara por píxel, por ejemplo `sensor_msgs/Image` en `mono8`. Un modelo como SegFormer sirve como referencia de investigación, sujeto a su licencia. [SegFormer](https://github.com/NVlabs/SegFormer)
+La fase 2C añade en [`percepcion_2c.py`](../src/anda_sim/anda_sim/percepcion_2c.py) la estimación guiada por gravedad, filtro de coherencia óptica calculado directamente sobre `(x/z, y/z)` de la nube (sin requerir el campo opcional `pixel` ni `CameraInfo`), autocalibración del ruido de profundidad y detección de escalones bajos por media celular, por lo que sigue siendo compatible directamente con las nubes de unas VITURE Luma Ultra.
+
+La fase 2B y la 2C ajustan un plano base orientado por la gravedad, validan rampas ascendentes por contacto observado e identifica zonas ambiguas entre suelo y obstáculos. La configuración incorpora la altura de montaje esperada. Un experimento posterior puede sustituir ese veto por segmentación semántica y medir cuánto mejora el reconocimiento de piso, césped y obstáculos en capturas propias. La salida sería una máscara por píxel, por ejemplo `sensor_msgs/Image` en `mono8`. Un modelo como SegFormer sirve como referencia de investigación, sujeto a su licencia. [SegFormer](https://github.com/NVlabs/SegFormer)
 
 Con estéreo sincronizado y calibrado, `stereo_image_proc` puede dar disparidad y nube. Para registrar la RGB, reproyecta los puntos con los extrínsecos, empaqueta el color y conserva el sello de adquisición y el marco óptico. La fusión con una máscara semántica podría incorporarse en `percepcion.py` antes de generar el corredor. Un punto sin profundidad válida o con semántica incierta se considera insuficiente para confirmar suelo. [ROS Image Pipeline](https://github.com/ros-perception/image_pipeline) · [Ejemplo de segmentación y nube registrada en Nav2](https://docs.nav2.org/jazzy/tutorials/general_tutorials/navigation2_with_semantic_segmentation/navigation2_with_semantic_segmentation/)
 
@@ -29,7 +31,7 @@ Antes de entrenar, mide cuántas veces el modelo pinta césped, una pared o un o
 
 ### 3. Generar marcas del área transitable
 
-`corredor.py` convierte el piso confirmado y los obstáculos en una rejilla de 16 cm. Busca un paso continuo desde la posición estimada y conserva la distinción entre suelo, ocupación y falta de evidencia. Propone marcas cada 64 cm por defecto y ajusta su ancho al piso confirmado y a la continuidad de alturas.
+`corredor.py` (perceptor `codex`, celdas de 16 cm) y `memoria.py` (perceptor `fase2c`, celdas de 12 cm con `MemoriaEspacial6DoF` en `odom`) convierten el piso confirmado y los obstáculos en una rejilla local. Buscan un paso continuo desde la posición estimada y conservan la distinción entre suelo, ocupación y falta de evidencia. Proponen marcas cada 64 cm por defecto y ajustan su ancho al piso confirmado y a la continuidad de alturas, acotado al horizonte resoluble estimado.
 
 El modo anclado conserva en `odom` las marcas aceptadas y usa una ventana móvil de la misma rejilla para añadir otras. Al retroceder vuelve a poblar las filas que la cámara confirma cerca del usuario. Un desplazamiento lateral puede activar la búsqueda de un corredor paralelo. Estima la dirección con el desplazamiento de las últimas poses, la geometría del corredor y el eje óptico. La fuente puede elegirse desde Qt. El renderizador sigue usando la pose de presentación de la cabeza.
 

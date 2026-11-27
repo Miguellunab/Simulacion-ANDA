@@ -10,7 +10,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from anda_sim.ajustes import CAMARAS, MODOS
+from anda_sim.ajustes import CAMARAS, MODOS, PERCEPTORES
 from anda_sim.mundos import CAJAS
 
 
@@ -50,18 +50,22 @@ def generate_launch_description():
                               choices=list(CAJAS)),
         DeclareLaunchArgument('modo', default_value=MODOS[0], choices=list(MODOS)),
         DeclareLaunchArgument('camara', default_value=CAMARAS[0], choices=list(CAMARAS)),
+        DeclareLaunchArgument('perceptor', default_value=PERCEPTORES[0],
+                              choices=list(PERCEPTORES)),
         DeclareLaunchArgument('dominio_ros', default_value='auto'),
         OpaqueFunction(function=aislar_sesion, args=[[]]),
         Node(package='anda_sim', executable='escena', output='screen',
              parameters=[{'escenario': LaunchConfiguration('escenario'),
                           'camara': LaunchConfiguration('camara')}]),
         Node(package='anda_sim', executable='lineas', output='screen',
-             parameters=[{'modo': LaunchConfiguration('modo')}]),
+             parameters=[{'modo': LaunchConfiguration('modo'),
+                          'perceptor': LaunchConfiguration('perceptor')}]),
         Node(package='anda_sim', executable='evaluacion', output='screen'),
         Node(package='anda_sim', executable='controles', output='screen',
              parameters=[{'escenario': LaunchConfiguration('escenario'),
                           'modo': LaunchConfiguration('modo'),
-                          'camara': LaunchConfiguration('camara')}],
+                          'camara': LaunchConfiguration('camara'),
+                          'perceptor': LaunchConfiguration('perceptor')}],
              condition=IfCondition(LaunchConfiguration('qt'))),
         Node(package='rviz2', executable='rviz2', arguments=['-d', str(config)],
              condition=IfCondition(LaunchConfiguration('rviz')), output='screen'),

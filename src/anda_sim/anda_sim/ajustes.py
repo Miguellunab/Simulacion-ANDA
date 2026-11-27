@@ -69,6 +69,7 @@ SENSORES = {
 MODOS = ('anclado', 'dinamico')
 CAMARAS = ('percepcion', 'ideal')
 RUMBOS = ('auto', 'estimado', 'mirada')
+PERCEPTORES = ('fase2c', 'codex')
 
 
 def declarar(nodo, ajustes):

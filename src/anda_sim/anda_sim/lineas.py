@@ -18,7 +18,7 @@ from std_msgs.msg import Header, String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
-from .ajustes import ANCLAJE, LINEAS, MODOS, PERCEPCION, RUMBOS, declarar, leer
+from .ajustes import ANCLAJE, LINEAS, MODOS, PERCEPCION, PERCEPTORES, RUMBOS, declarar, leer
 from .anclaje import Anclaje
 from .corredor import CELDA, FILAS, Estilo, trazar
 from .ejecucion import ejecutar
@@ -27,7 +27,9 @@ from .geometria import (
     ODOM, PREDICCION,
     POSE_CAPTURA, PREDICCION_DTYPE, PREDICCION_FIELDS, REINICIO_SEGUIMIENTO, SUELO, rotar, xyz,
 )
+from .memoria import MemoriaEspacial6DoF, trazar_sin_memoria_2c
 from .percepcion import segmentar
+from .percepcion_2c import segmentar_2c
 from .rumbo import RumboEstimado
 from .telemetria import publicar_json, sello_ns
 
@@ -39,6 +41,8 @@ class Lineas(Node):
     def __init__(self):
         super().__init__('anda_lineas')
         self.declare_parameter('modo', MODOS[0])
+        self.declare_parameter('perceptor', PERCEPTORES[0])
+        self.declare_parameter('memoria_6dof', True)
         self.declare_parameter('color', '#%02x%02x%02x' % COLOR_MARCA)
         self.declare_parameter('filtro_verde', True)
         self.declare_parameter('exigir_cesped', False)
@@ -55,6 +59,7 @@ class Lineas(Node):
         self.ids_publicados = set()
         self.ultima_publicacion = None
         self.anclaje = None
+        self.memoria_espacial = MemoriaEspacial6DoF()
         self.id_base = 0
         self.camara = None
         self.estado = 'esperando'
@@ -75,24 +80,31 @@ class Lineas(Node):
 
     def validar(self, parametros):
         valido = all((p.name != 'modo' or p.value in MODOS)
+                     and (p.name != 'perceptor' or p.value in PERCEPTORES)
                      and (p.name != 'fuente_rumbo' or p.value in RUMBOS)
                      and (p.name != 'color' or fullmatch(r'#[0-9a-fA-F]{6}', p.value))
                      for p in parametros)
         return SetParametersResult(successful=valido,
-                                   reason='' if valido else 'Modo, fuente de rumbo o color inválido (#RRGGBB).')
+                                   reason='' if valido else 'Modo, perceptor, fuente o color inválido.')
 
     def sincronizar(self):
         linea = leer(self, LINEAS)
         estilo = Estilo(linea['grosor_cm'] / 100, linea['longitud_m'], linea['separacion_m'],
                         int(linea['cantidad']))
-        modo, color, filtro, rumbo, exigir_cesped = (p.value for p in self.get_parameters(
-            ['modo', 'color', 'filtro_verde', 'fuente_rumbo', 'exigir_cesped']))
+        modo, perceptor, memoria_6dof, color, filtro, rumbo, exigir_cesped = (
+            p.value for p in self.get_parameters([
+                'modo', 'perceptor', 'memoria_6dof', 'color', 'filtro_verde',
+                'fuente_rumbo', 'exigir_cesped',
+            ])
+        )
         self.fuente_rumbo, self.exigir_cesped = rumbo, exigir_cesped
-        self.modo, self.estilo, self.filtro = modo, estilo, filtro
+        self.modo, self.perceptor, self.memoria_6dof = modo, perceptor, bool(memoria_6dof)
+        self.estilo, self.filtro = estilo, filtro
         self.color = tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
         self.vigencia_ns = int(linea['caducidad_ms'] * 1e6)
         self.percepcion = leer(self, PERCEPCION)
-        config = (modo, estilo, filtro, rumbo, exigir_cesped, self.percepcion)
+        config = (modo, perceptor, self.memoria_6dof, estilo, filtro, rumbo, exigir_cesped,
+                  self.percepcion)
         if config != self.config:
             self.config = config
             self.invalidar('esperando')
@@ -102,6 +114,7 @@ class Lineas(Node):
             self.id_base = max(self.id_base + FILAS + 1, self.anclaje.siguiente_id)
         self.anclaje = Anclaje(self.estilo)
         self.anclaje.siguiente_id = self.id_base
+        self.memoria_espacial.reset()
         self.extremos_dinamicos = []
         self.sello = None
         self.superficie = None
@@ -202,7 +215,8 @@ class Lineas(Node):
         estado = (self.estado, cantidad, self.caducadas, self.sin_tf)
         if detalle or estado != self.ultimo_estado:
             publicar_json(self.metricas, sello_ns=ahora.nanoseconds, estado=self.estado,
-                          modo=self.modo, camara=self.camara, marcas=cantidad,
+                          modo=self.modo, perceptor=self.perceptor, memoria_6dof=self.memoria_6dof,
+                          camara=self.camara, marcas=cantidad,
                           descartes_caducidad=self.caducadas, descartes_tf=self.sin_tf, **detalle)
         self.ultimo_estado = estado
 
@@ -223,9 +237,11 @@ class Lineas(Node):
         validos &= (abs(puntos) <= 12.0).all(axis=1)
         origen = xyz(tf.translation)
         rotacion = rotar(np.eye(3), tf.rotation)
-        mundo = np.einsum('ij,jk->ik', puntos[validos], rotacion) + origen
+        puntos_cam = puntos[validos]
+        mundo = np.einsum('ij,jk->ik', puntos_cam, rotacion) + origen
         frente = rotacion[2]
         plano = None
+        diag = None
         if ideal:
             clases = datos['label'][validos]
         else:
@@ -236,9 +252,19 @@ class Lineas(Node):
             previa = self.superficie
             if self.sello is None or (sello - self.sello).nanoseconds > 400_000_000:
                 previa = None
-            clases, plano = segmentar(mundo, rgb, origen, self.percepcion['tolerancia_cm'] / 100,
-                                      self.percepcion['pendiente_deg'], self.filtro, previa,
-                                      self.percepcion['altura_suelo_m'], self.exigir_cesped)
+            if self.perceptor == 'fase2c':
+                clases, plano, diag = segmentar_2c(
+                    mundo, rgb, origen, self.percepcion['tolerancia_cm'] / 100,
+                    self.percepcion['pendiente_deg'], self.filtro, previa,
+                    self.percepcion['altura_suelo_m'], self.exigir_cesped,
+                    puntos_cam=puntos_cam,
+                )
+            else:
+                clases, plano = segmentar(
+                    mundo, rgb, origen, self.percepcion['tolerancia_cm'] / 100,
+                    self.percepcion['pendiente_deg'], self.filtro, previa,
+                    self.percepcion['altura_suelo_m'], self.exigir_cesped,
+                )
             self.superficie = plano
         if 'pixel' in campos:
             salida = np.empty(len(clases), dtype=PREDICCION_DTYPE)
@@ -251,7 +277,23 @@ class Lineas(Node):
         if not detalle['puntos_suelo']:
             self.invalidar('sin_puntos' if not len(clases) else 'sin_suelo')
             return detalle
+
         captura = sello.nanoseconds / 1e9
+        trazador = None
+        if not ideal and self.perceptor == 'fase2c':
+            horizonte = diag['horizonte_seguro']
+            if self.memoria_6dof:
+                self.memoria_espacial.actualizar(mundo, clases, origen, captura, plano, diag)
+                trazador = self.memoria_espacial.trazador(horizonte)
+                detalle['celdas_memoria'] = self.memoria_espacial.celdas_activas()
+            else:
+                def trazador(pts, cls, ori, fre, est=self.estilo, pl=plano,
+                             ini=None, rut=None, _h=horizonte):
+                    return trazar_sin_memoria_2c(pts, cls, ori, fre, est, pl, ini, rut,
+                                                 horizonte=_h)
+                detalle['celdas_memoria'] = 0
+            detalle['horizonte_m'] = round(horizonte, 2)
+
         fuente = 'mirada'
         usa_estimado = self.fuente_rumbo == 'estimado' or (
             self.fuente_rumbo == 'auto' and self.modo == 'anclado')
@@ -262,9 +304,10 @@ class Lineas(Node):
         if self.modo == 'anclado':
             presentacion = self.get_clock().now().nanoseconds / 1e9
             self.anclaje.actualizar(mundo, clases, origen, frente, captura, leer(self, ANCLAJE),
-                                   plano, presentacion)
+                                    plano, presentacion, trazador=trazador)
         else:
-            extremos = trazar(mundo, clases, origen, frente, self.estilo, plano)
+            funcion = trazar if trazador is None else trazador
+            extremos = funcion(mundo, clases, origen, frente, self.estilo, plano)
             self.extremos_dinamicos = []
             if extremos:
                 direccion = frente[:2] / np.linalg.norm(frente[:2])
