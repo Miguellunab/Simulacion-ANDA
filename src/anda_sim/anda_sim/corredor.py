@@ -1,4 +1,6 @@
-"""Reconoce y recorre una franja continua de piso observado."""
+"""Recorre una franja continua de piso observado."""
+
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -7,12 +9,23 @@ from .geometria import SUELO
 
 CELDA = 0.16
 GROSOR = 0.067
-MARGEN = GROSOR / 2
 FILAS = 32
 COLUMNAS = 40
 EJE = COLUMNAS // 2
 PASO_FILAS = 4
 FONDO_MINIMO = 1.28
+
+
+@dataclass(frozen=True)
+class Estilo:
+    grosor: float = GROSOR
+    longitud: float = 3.2
+    separacion: float = PASO_FILAS * CELDA
+    cantidad: int = 8
+
+    @property
+    def margen(self):
+        return self.grosor / 2
 
 
 def tramos(celdas):
@@ -34,7 +47,7 @@ def rejilla(local, piso_nivelado):
     return (observaciones >= 3) & ~bloqueadas, bloqueadas
 
 
-def trazar(puntos, clases, origen, frente):
+def trazar(puntos, clases, origen, frente, estilo=Estilo(), plano=None):
     """Sigue un corredor continuo en una rejilla alineada con la mirada."""
     norma = np.linalg.norm(frente[:2])
     es_suelo = clases == SUELO
@@ -46,7 +59,8 @@ def trazar(puntos, clases, origen, frente):
     local = np.einsum('ij,jk->ik', puntos[:, :2] - origen[:2],
                       np.stack((avance, lateral), axis=1))
     nivel = np.median(puntos[es_suelo, 2])
-    piso_nivelado = es_suelo & (np.abs(puntos[:, 2] - nivel) <= 0.035)
+    piso_nivelado = es_suelo if plano is not None else (
+        es_suelo & (np.abs(puntos[:, 2] - nivel) <= 0.035))
     permitidas, bloqueadas = rejilla(local, piso_nivelado)
     # Una celda del borde puede contener piso solo en parte. Para dibujar se
     # exige también evidencia alrededor, incluso delante y detrás de la marca.
@@ -57,6 +71,8 @@ def trazar(puntos, clases, origen, frente):
     anterior = None
     centro = float(EJE)
     fondo = 0.0
+    distancias = np.arange(estilo.separacion - CELDA / 2, FILAS * CELDA, estilo.separacion)
+    filas_de_marca = {int(d / CELDA + 1e-8): d for d in distancias}
     for fila, celdas_libres in enumerate(permitidas):
         opciones = [(inicio, fin) for inicio, fin in tramos(celdas_libres) if fin - inicio >= 3]
         if anterior is None:
@@ -74,7 +90,7 @@ def trazar(puntos, clases, origen, frente):
         centro = float(np.clip(centro, inicio + 0.5, fin - 0.5))
         anterior = (inicio, fin)
         fondo = (fila + 1) * CELDA
-        if (fila + 1) % PASO_FILAS:
+        if fila not in filas_de_marca or len(extremos) >= 2 * estilo.cantidad:
             continue
 
         seguros = [(a + inicio, b + inicio) for a, b in tramos(dibujables[fila, inicio:fin])
@@ -82,11 +98,15 @@ def trazar(puntos, clases, origen, frente):
         if not seguros:
             continue
         bajo, alto = min(seguros, key=lambda tramo: distancia_al_tramo(tramo, centro))
-        distancia = (fila + 0.5) * CELDA
-        mitad = min(1.60, 0.74 + 0.40 * distancia)
+        distancia = filas_de_marca[fila]
+        mitad = min(estilo.longitud / 2, 0.74 + 0.40 * distancia)
         medio = (np.clip(centro, bajo, alto) - EJE) * CELDA
-        inicio_m = max((bajo - EJE) * CELDA + MARGEN, medio - mitad)
-        fin_m = min((alto - EJE) * CELDA - MARGEN, medio + mitad)
+        inicio_m = max((bajo - EJE) * CELDA + estilo.margen, medio - mitad)
+        fin_m = min((alto - EJE) * CELDA - estilo.margen, medio + mitad)
+        if fin_m - inicio_m < 0.12:
+            continue
         posicion = origen[:2] + distancia * avance
-        extremos.extend((*(posicion + ancho * lateral), nivel) for ancho in (inicio_m, fin_m))
+        for ancho in (inicio_m, fin_m):
+            xy = posicion + ancho * lateral
+            extremos.append((*xy, plano.altura(xy) if plano is not None else nivel))
     return extremos if fondo >= FONDO_MINIMO else []

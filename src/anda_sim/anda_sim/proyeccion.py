@@ -5,8 +5,6 @@ from math import hypot, radians, tan
 
 import numpy as np
 
-from .geometria import COLOR_MARCA
-
 
 @dataclass(frozen=True)
 class PlanoImagen:
@@ -65,32 +63,36 @@ class VistaGafas:
         limite_x = limite_y * aspecto
         borde = 2 / focal
         self.apertura = ((abs(u) <= limite_x) & (abs(v) <= limite_y)).ravel()
+        self.indices = np.flatnonzero(self.apertura)
         self.marco = self.apertura & (
             (abs(u) >= limite_x - borde) | (abs(v) >= limite_y - borde)).ravel()
 
-    def componer(self, fondo, indices_suelo, suelo, marcas, opacidad, mostrar_marco):
+    def componer(self, fondo, origen, rotacion, marcas, opacidad, mostrar_marco):
+        """Proyecta en función de la pose estimada y la óptica, sobre cualquier fondo."""
         imagen = fondo.copy()
-        dentro = self.apertura[indices_suelo]
-        indices = indices_suelo[dentro]
-        xy = suelo[dentro, :2]
-        intensidad = np.zeros(len(indices))
-        for extremos, alfa, ancho in marcas:
+        rayos = self.rayos[self.indices] @ rotacion
+        intensidad = np.zeros(len(self.indices))
+        for extremos, alfa, ancho, color in marcas:
             a, b = extremos
             delta = b - a
-            longitud = np.hypot(*delta)
-            if longitud < 1e-6:
+            horizontal = np.hypot(*delta[:2])
+            if horizontal < 1e-6:
                 continue
-            dx, dy = delta / longitud
-            x, y = (xy - a).T
-            avance = x * dx + y * dy
-            lateral = x * dy - y * dx
-            cubierta = (avance >= 0.0) & (avance <= longitud) & (abs(lateral) <= ancho / 2)
-            intensidad[cubierta] = np.maximum(intensidad[cubierta], alfa)
-
-        visibles = intensidad > 0.0
-        pixeles = indices[visibles]
-        alfa = opacidad * intensidad[visibles, None]
-        imagen[pixeles] = imagen[pixeles] * (1.0 - alfa) + np.array(COLOR_MARCA) * alfa
+            transversal = np.array([-delta[1], delta[0], 0.0]) / horizontal
+            normal = np.cross(delta, transversal)
+            denominador = np.einsum('ij,j->i', rayos, normal)
+            distancia = np.divide((a - origen) @ normal, denominador,
+                                  out=np.zeros_like(denominador),
+                                  where=abs(denominador) > 1e-8)
+            local = origen - a + rayos * distancia[:, None]
+            avance = np.einsum('ij,j->i', local, delta) / (delta @ delta)
+            lateral = np.einsum('ij,j->i', local, transversal)
+            cubierta = ((distancia > 0.05) & (avance >= 0.0) & (avance <= 1.0)
+                        & (abs(lateral) <= ancho / 2) & (alfa > intensidad))
+            intensidad[cubierta] = alfa
+            mezcla = opacidad * alfa
+            pixeles = self.indices[cubierta]
+            imagen[pixeles] = fondo[pixeles] * (1 - mezcla) + np.asarray(color) * mezcla
         if mostrar_marco:
             imagen[self.marco] = (0, 215, 255)
         return imagen

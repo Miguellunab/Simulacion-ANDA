@@ -1,5 +1,6 @@
 """Panel de pose para la persona simulada."""
 
+import json
 import os
 import signal
 from time import monotonic_ns
@@ -10,12 +11,15 @@ from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.signals import SignalHandlerOptions
 from python_qt_binding.QtCore import QEvent, Qt, QTimer
+from python_qt_binding.QtGui import QColor
 from python_qt_binding.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QColorDialog, QComboBox, QFormLayout, QHBoxLayout, QLabel,
+    QPushButton, QScrollArea, QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
+from std_msgs.msg import String
 
-from .ajustes import ANCLAJE, CABEZA, MODOS, POSE, VISTA
+from .ajustes import ANCLAJE, CABEZA, CAMARAS, LINEAS, MODOS, PERCEPCION, POSE, SENSORES, VISTA
+from .geometria import COLOR_MARCA, METRICAS_LINEAS, METRICAS_SENSOR, METRICAS_SUELO
 from .movimiento import MANDO_MARCHA
 
 
@@ -36,27 +40,34 @@ class Controles(QWidget):
         self.deslizadores = {}
         self.teclas_pulsadas = set()
         self.reinicio = 0
+        self.metricas = {}
 
         self.setWindowTitle('ANDA · Movimiento')
-        self.resize(425, 335)
+        self.resize(675, 485)
         panel = QVBoxLayout(self)
         instrucciones = QLabel('Con este panel activo, usa WASD para caminar\nen la dirección de la mirada.')
         panel.addWidget(instrucciones)
         pestanas = QTabWidget()
+        pestanas.tabBar().setStyleSheet('QTabBar::tab { padding: 5px 6px; }')
         panel.addWidget(pestanas)
         formularios = {}
-        for titulo, ajustes in (('Movimiento', POSE), ('Anclaje', ANCLAJE),
-                                ('Cabeza', CABEZA), ('Vista', VISTA)):
+        for titulo, ajustes in (('Movimiento', POSE), ('Cabeza', CABEZA), ('Anclaje', ANCLAJE),
+                                ('Líneas', LINEAS), ('Cámara', PERCEPCION),
+                                ('Sensores', SENSORES), ('Vista', VISTA), ('Métricas', {})):
             pagina = QWidget()
             formulario = QFormLayout(pagina)
             formularios[titulo] = formulario
-            pestanas.addTab(pagina, titulo)
+            desplazamiento = QScrollArea()
+            desplazamiento.setWidgetResizable(True)
+            desplazamiento.setWidget(pagina)
+            pestanas.addTab(desplazamiento, titulo)
             for parametro, ajuste in ajustes.items():
                 self.agregar(formulario, parametro, ajuste)
 
         self.escenario = QComboBox()
         self.escenario.addItem('Interior · Casa', 'interior')
         self.escenario.addItem('Exterior · Parque', 'exterior')
+        self.escenario.addItem('Desafío · Escalón y plataforma', 'estres')
         self.escenario.setCurrentIndex(self.escenario.findData(nodo.get_parameter('escenario').value))
         formularios['Movimiento'].insertRow(0, 'Escenario', self.escenario)
         self.modo = QComboBox()
@@ -64,6 +75,28 @@ class Controles(QWidget):
         self.modo.addItem('Dinámico original', 'dinamico')
         self.modo.setCurrentIndex(self.modo.findData(nodo.get_parameter('modo').value))
         formularios['Anclaje'].insertRow(0, 'Modo de líneas', self.modo)
+        self.camara = QComboBox()
+        self.camara.addItem('Percepción · XYZ y RGB', 'percepcion')
+        self.camara.addItem('Ideal · Etiquetas de referencia', 'ideal')
+        self.camara.setCurrentIndex(self.camara.findData(nodo.get_parameter('camara').value))
+        formularios['Cámara'].insertRow(0, 'Cámara', self.camara)
+        self.filtro_verde = QCheckBox('Excluir superficies con predominio de verde')
+        self.filtro_verde.setChecked(True)
+        formularios['Cámara'].addRow(self.filtro_verde)
+        self.color = QColor(*COLOR_MARCA)
+        self.boton_color = QPushButton()
+        self.boton_color.clicked.connect(self.elegir_color)
+        self.mostrar_color()
+        formularios['Líneas'].insertRow(0, 'Color', self.boton_color)
+        restablecer = QPushButton('Restablecer sensores')
+        restablecer.clicked.connect(lambda: self.restablecer(SENSORES))
+        formularios['Sensores'].addRow(restablecer)
+        self.lecturas = QLabel('Esperando muestras…')
+        self.lecturas.setWordWrap(True)
+        formularios['Métricas'].addRow(self.lecturas)
+        for tema in (METRICAS_SENSOR, METRICAS_LINEAS, METRICAS_SUELO):
+            nodo.create_subscription(String, tema,
+                                     lambda msg, tema=tema: self.recibir_metrica(tema, msg), 5)
         self.marco_pov = QCheckBox('Mostrar borde de proyección')
         self.marco_pov.setChecked(True)
         formularios['Vista'].addRow(self.marco_pov)
@@ -151,27 +184,80 @@ class Controles(QWidget):
     def reiniciar(self):
         self.teclas_pulsadas.clear()
         self.reinicio = monotonic_ns()
-        for parametro, ajuste in POSE.items():
+        self.restablecer(POSE)
+        self.tracking.setChecked(True)
+
+    def restablecer(self, ajustes):
+        for parametro, ajuste in ajustes.items():
             control, escala = self.deslizadores[parametro]
             control.setValue(round(ajuste.defecto * escala))
-        self.tracking.setChecked(True)
+
+    def elegir_color(self):
+        color = QColorDialog.getColor(self.color, self, 'Color de las marcas')
+        if color.isValid():
+            self.color = color
+            self.mostrar_color()
+
+    def mostrar_color(self):
+        color = self.color.name()
+        texto = '#111111' if self.color.lightness() > 135 else '#ffffff'
+        self.boton_color.setText(color.upper())
+        self.boton_color.setStyleSheet(f'background-color: {color}; color: {texto}')
+
+    def recibir_metrica(self, tema, mensaje):
+        datos = json.loads(mensaje.data)
+        if 'latencia_ms' in datos:
+            datos['ultima_latencia_ms'] = datos['latencia_ms']
+        elif tema == METRICAS_LINEAS:
+            datos['ultima_latencia_ms'] = self.metricas.get(tema, {}).get('ultima_latencia_ms')
+        self.metricas[tema] = datos
+
+    def mostrar_metricas(self):
+        sensor = self.metricas.get(METRICAS_SENSOR, {})
+        lineas = self.metricas.get(METRICAS_LINEAS, {})
+        suelo = self.metricas.get(METRICAS_SUELO, {})
+        if sensor.get('ultima_captura_ns') is None or (
+                sensor['ultima_captura_ns'] - suelo.get('captura_ns', 0) > 1_500_000_000):
+            suelo = {}
+
+        def valor(datos, campo, unidad, factor=1):
+            numero = datos.get(campo)
+            return '—' if numero is None else f'{numero * factor:.1f} {unidad}'
+
+        seguimiento = 'Activo' if sensor.get('seguimiento') else 'Interrumpido'
+        self.lecturas.setText('\n'.join((
+            f'Seguimiento: {seguimiento}   ·   Marcas: {lineas.get("marcas", "—")}',
+            f'Procesamiento: {lineas.get("estado", "—").replace("_", " ")}',
+            'Precisión / recuperación de suelo: '
+            f'{valor(suelo, "precision", "%", 100)} / {valor(suelo, "recall_total", "%", 100)}',
+            f'Latencia de la última captura: {valor(lineas, "ultima_latencia_ms", "ms")}',
+            f'Error de posición / orientación: {valor(sensor, "error_posicion_cm", "cm")} / '
+            f'{valor(sensor, "error_orientacion_deg", "°")}',
+            f'Error de registro de marcas: {valor(sensor, "error_registro_cm", "cm")}',
+            f'Huella no transitable: {valor(sensor, "fraccion_no_transitable", "%", 100)}',
+        )))
 
     def actualizar(self):
         if not rclpy.ok():
             self.close()
             return
-        rclpy.spin_once(self.nodo, timeout_sec=0)
+        for _ in range(6):
+            rclpy.spin_once(self.nodo, timeout_sec=0)
         self.publicar_marcha()
         valores = {nombre: control.value() / escala
                    for nombre, (control, escala) in self.deslizadores.items()}
-        lineas = {nombre: valores.pop(nombre) for nombre in ANCLAJE}
+        lineas = {nombre: valores.pop(nombre) for nombre in ANCLAJE | LINEAS | PERCEPCION}
         lineas['modo'] = self.modo.currentData()
+        lineas['color'] = self.color.name()
+        lineas['filtro_verde'] = self.filtro_verde.isChecked()
         valores['escenario'] = self.escenario.currentData()
+        valores['camara'] = self.camara.currentData()
         valores['tracking'] = self.tracking.isChecked()
         valores['reinicio'] = self.reinicio
         valores['mostrar_marco'] = self.marco_pov.isChecked()
         estados = [self.enviar('escena', valores), self.enviar('lineas', lineas)]
         self.estado.setText('Simulación conectada' if not any(estados) else ' · '.join(filter(None, estados)))
+        self.mostrar_metricas()
 
     def enviar(self, equipo, valores):
         cliente = self.clientes[equipo]
@@ -201,6 +287,7 @@ def main():
     nodo = rclpy.create_node('anda_controles')
     nodo.declare_parameter('escenario', 'interior')
     nodo.declare_parameter('modo', MODOS[0])
+    nodo.declare_parameter('camara', CAMARAS[0])
     if os.getenv('DISPLAY'):
         os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
     app = QApplication([])

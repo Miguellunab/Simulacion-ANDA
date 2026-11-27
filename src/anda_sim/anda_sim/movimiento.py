@@ -7,7 +7,10 @@ MANDO_MARCHA = '/anda/movimiento'
 VELOCIDAD_MARCHA = 1.2
 RADIO_PERSONA = 0.24
 ALTURA_MAXIMA_GAFAS = 2.25
-POSICIONES_INICIALES = {'interior': (0.15, 0.0, 0.0), 'exterior': (-0.11, -0.40, 9.8)}
+POSICIONES_INICIALES = {
+    'interior': (0.15, 0.0, 0.0), 'exterior': (-0.11, -0.40, 9.8),
+    'estres': (0.15, 0.0, 0.0),
+}
 
 
 class Oscilacion:

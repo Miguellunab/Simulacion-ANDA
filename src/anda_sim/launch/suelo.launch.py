@@ -10,7 +10,7 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from anda_sim.ajustes import MODOS
+from anda_sim.ajustes import CAMARAS, MODOS
 from anda_sim.mundos import CAJAS
 
 
@@ -45,19 +45,24 @@ def generate_launch_description():
     config = Path(get_package_share_directory('anda_sim')) / 'config' / 'suelo.rviz'
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true'),
+        DeclareLaunchArgument('qt', default_value=LaunchConfiguration('rviz')),
         DeclareLaunchArgument('escenario', default_value='interior',
                               choices=list(CAJAS)),
         DeclareLaunchArgument('modo', default_value=MODOS[0], choices=list(MODOS)),
+        DeclareLaunchArgument('camara', default_value=CAMARAS[0], choices=list(CAMARAS)),
         DeclareLaunchArgument('dominio_ros', default_value='auto'),
         OpaqueFunction(function=aislar_sesion, args=[[]]),
         Node(package='anda_sim', executable='escena', output='screen',
-             parameters=[{'escenario': LaunchConfiguration('escenario')}]),
+             parameters=[{'escenario': LaunchConfiguration('escenario'),
+                          'camara': LaunchConfiguration('camara')}]),
         Node(package='anda_sim', executable='lineas', output='screen',
              parameters=[{'modo': LaunchConfiguration('modo')}]),
+        Node(package='anda_sim', executable='evaluacion', output='screen'),
         Node(package='anda_sim', executable='controles', output='screen',
              parameters=[{'escenario': LaunchConfiguration('escenario'),
-                          'modo': LaunchConfiguration('modo')}],
-             condition=IfCondition(LaunchConfiguration('rviz'))),
+                          'modo': LaunchConfiguration('modo'),
+                          'camara': LaunchConfiguration('camara')}],
+             condition=IfCondition(LaunchConfiguration('qt'))),
         Node(package='rviz2', executable='rviz2', arguments=['-d', str(config)],
              condition=IfCondition(LaunchConfiguration('rviz')), output='screen'),
     ])

@@ -39,7 +39,33 @@ VISTA = {
     'fov_proyeccion_deg': Ajuste('FOV diagonal de proyección', 52.0, 30.0, 70.0, '°'),
     'opacidad_marcas_pct': Ajuste('Opacidad de las marcas', 92.0, 0.0, 100.0, '%'),
 }
+LINEAS = {
+    'grosor_cm': Ajuste('Grosor', 6.7, 1.0, 22.0, 'cm', 10),
+    'longitud_m': Ajuste('Longitud máxima', 3.2, 0.3, 3.2, 'm', 100),
+    'separacion_m': Ajuste('Separación', 0.64, 0.32, 1.60, 'm', 100),
+    'cantidad': Ajuste('Cantidad máxima visible', 8.0, 1.0, 12.0),
+    'caducidad_ms': Ajuste('Vigencia desde la captura', 350.0, 100.0, 1500.0, 'ms'),
+}
+PERCEPCION = {
+    'tolerancia_cm': Ajuste('Distancia máxima al plano', 3.5, 1.0, 8.0, 'cm', 10),
+    'pendiente_deg': Ajuste('Inclinación máxima del plano', 12.0, 2.0, 25.0, '°'),
+}
+SENSORES = {
+    'frecuencia_hz': Ajuste('Frecuencia RGB y profundidad', 10.0, 2.0, 30.0, 'Hz'),
+    'ruido_cm': Ajuste('Ruido de profundidad σ', 0.0, 0.0, 20.0, 'cm', 10),
+    'perdida_pct': Ajuste('Pérdida de puntos', 0.0, 0.0, 100.0, '%'),
+    'latencia_ms': Ajuste('Latencia de entrega', 0.0, 0.0, 700.0, 'ms'),
+    'error_pitch_deg': Ajuste('Sesgo de inclinación', 0.0, -20.0, 20.0, '°', 10),
+    'error_yaw_deg': Ajuste('Sesgo de rumbo', 0.0, -25.0, 25.0, '°', 10),
+    'error_roll_deg': Ajuste('Sesgo de alabeo', 0.0, -20.0, 20.0, '°', 10),
+    'deriva_cm_s': Ajuste('Deriva de posición en X', 0.0, -25.0, 25.0, 'cm/s', 10),
+    'desfase_ms': Ajuste('Desfase pose–cámara (pose anterior)', 0.0, 0.0, 500.0, 'ms'),
+    'periodo_fallo_s': Ajuste('Tiempo activo entre fallos (0 desactiva)', 0.0, 0.0, 30.0, 's', 10),
+    'duracion_fallo_s': Ajuste('Duración del fallo', 1.0, 0.1, 10.0, 's', 10),
+    'camuflaje_pct': Ajuste('Camuflaje del césped', 0.0, 0.0, 100.0, '%'),
+}
 MODOS = ('anclado', 'dinamico')
+CAMARAS = ('percepcion', 'ideal')
 
 
 def declarar(nodo, ajustes):
@@ -49,3 +75,7 @@ def declarar(nodo, ajustes):
             floating_point_range=[FloatingPointRange(
                 from_value=ajuste.minimo, to_value=ajuste.maximo)],
         ))
+
+
+def leer(nodo, ajustes):
+    return {p.name: p.value for p in nodo.get_parameters(list(ajustes))}

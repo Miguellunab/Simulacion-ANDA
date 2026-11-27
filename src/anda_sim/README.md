@@ -1,56 +1,45 @@
 # Paquete `anda_sim`
 
-El paquete simula la pose y la cámara de unas gafas en ROS 2 Jazzy. Consulta el arranque y los controles en el [README principal](../../README.md).
+El paquete simula marcha, sensores y proyección de unas gafas en ROS 2 Jazzy. El [README principal](../../README.md) describe los controles y la referencia de fase 1.
 
-## Cómo funciona
+## Flujo de observación
 
-El panel envía la dirección de marcha a `/anda/movimiento`. La escena calcula las colisiones a partir de la posición de la persona. El balanceo de la cabeza se basa en la distancia recorrida y disminuye cuando la persona se detiene. El temblor puede seguir activo en reposo. La escena publica el TF de la cámara con esos desplazamientos y ángulos, y publica `anda_rumbo` al tiempo de captura con la posición y el rumbo nominales.
+1. `escena.py` aplica marcha, colisiones, oscilación y temblor. Intersecta cada rayo con la primera superficie visible y genera RGB, XYZ y etiquetas de referencia.
+2. En **Percepción**, `sensores.py` degrada las observaciones y `escena.py` publica XYZ y RGB en `/anda/sensor/nube`. La nube lleva un índice `pixel` que solo permite asociar la predicción con la referencia. En **Ideal**, el simulador publica XYZ, RGB y `label` por el canal de pruebas `/anda/sim/ideal/nube`, con 10 Hz, pose exacta y entrega directa. El camuflaje modifica la apariencia del parque en ambos modos.
+3. `lineas.py` consulta el TF de la cámara en `odom` para el sello de la captura. En Percepción, `percepcion.py` ajusta un plano con RANSAC de semilla fija, hasta 2.048 muestras y 112 hipótesis. La normal debe coincidir con la vertical aproximada de `odom` dentro del ángulo configurado. La distancia vertical admisible entre cámara y plano es de 0,60 a 2,40 m. Se exige extensión en dos direcciones y se favorece el plano más bajo entre candidatos con apoyo suficiente. El ajuste final usa los puntos de apoyo.
+4. Los puntos cercanos al plano habilitan piso, sujetos al veto de columnas con evidencia elevada y al filtro RGB por predominio de verde. El resultado es binario, suelo permitido o bloqueado. `corredor.py` sigue una franja continua en una rejilla de 16 cm y exige prueba de piso alrededor de cada marca. El plano estimado permite ajustar la altura de los extremos. La longitud nominal se limita según el corredor, el tamaño de la marca y la evidencia.
+5. `anda_evaluacion` es el consumidor de `/anda/sim/referencia/etiquetas` y cruza ese tópico con `/anda/percepcion/prediccion` por sello y píxel. La referencia conserva los impactos originales, incluso los eliminados por el modelo de pérdida.
 
-Los dos modos usan la nube etiquetada de `/anda/sensor/nube` y el mismo trazado de corredor. La rejilla de 16 cm selecciona filas contiguas de suelo confirmado y propone marcas transversales cada 64 cm. En la casa, las marcas se ajustan al piso visible alrededor de paredes y muebles. En el parque, el césped estrecha las marcas a lo ancho del sendero.
+Los modos **Dinámico** y **Anclado** comparten la percepción y los controles de estilo. El dinámico recalcula los extremos desde la pose óptica de cada captura. El anclado fija una serie de filas en `odom` y usa el marco opcional `anda_rumbo`, también estimado, para distinguir la intención de marcha de la oscilación. Al avanzar o retroceder se repone la serie desde evidencia reciente. Un desplazamiento lateral de 64 cm puede activar un corredor paralelo. La confirmación de un giro acumula tiempo por encima de 20°, se pausa al bajar de ese umbral y se reinicia al volver a la zona muerta o invertir sostenidamente el giro.
 
-- **Dinámico** vuelve a calcular extremos con el origen y la dirección de la cámara en cada captura.
-- **Anclado** fija una rejilla en `odom` para el trayecto. La ventana de búsqueda se desplaza por múltiplos de la rejilla tanto al avanzar como al retroceder. Las filas que vuelven a quedar por delante se pueden poblar si una captura reciente confirma el suelo. Una separación lateral de 64 cm permite proponer un corredor paralelo con el mismo rumbo y la misma fase longitudinal. Las marcas que encajan conservan sus coordenadas y las que cambian usan el fundido.
+La evidencia de bloqueo puede invalidar marcas de inmediato, incluidas las que se están desvaneciendo. Una marca confirmada puede persistir fuera del campo visual mientras haya capturas válidas del corredor. Cuando la observación queda sin suelo o caduca, se retira el anclaje. La vigencia inicial es de 350 ms desde la **captura**. Con 2 Hz las marcas pueden apagarse entre capturas; elevar la vigencia amplía el tiempo durante el que se mantiene una observación.
 
-El giro compara el rumbo nominal con el del trayecto. La confirmación acumula tiempo sobre 20°. Entre ese umbral y la zona muerta la confirmación se pausa. Volver a la zona muerta o invertir el sentido del giro reinicia la cuenta. Tras confirmar un corredor nuevo, se escalonan la aparición y el desvanecimiento de las marcas.
+## Relojes, pose y fallos
 
-El cálculo supone piso plano. Una marca ya confirmada puede quedar fuera de la cámara y persistir en el mundo. La evidencia de superficies no transitables en su huella o acceso la invalida de inmediato. El aviso de reinicio, cambio de escena o pérdida explícita de seguimiento en `/anda/reinicio_seguimiento` limpia los anclajes al recibirse. Si dejan de llegar capturas utilizables, el límite de vigencia es 350 ms desde la última captura válida.
+- La pose real se publica de forma continua en `anda_mundo_real → glasses_link_real → glasses_optical_real`. El marco real se visualiza junto a `odom` con alineación nominal en el origen.
+- La entrada de planificación usa `odom → glasses_link → glasses_optical` y el rumbo estimado. En modo Percepción, un desfase positivo de 180 ms toma la pose de 180 ms antes mediante interpolación, y la publica asociada al sello actual de la cámara. Simula una asociación de relojes incorrecta. La latencia de entrega conserva el sello original y encola nube, RGB y TF de captura.
+- El ruido gaussiano se agrega en distancia a lo largo de cada rayo. Las pérdidas de puntos son independientes y usan la semilla de `/anda_escena` (42 por defecto). La deriva es lineal en el eje X de `odom` y los sesgos de orientación se expresan en grados.
+- Un ciclo de fallo alterna un intervalo activo con la duración del apagón. Durante el apagón se interrumpen la entrega y la producción de capturas, y se descartan las pendientes. La vista retiene la última pose estimada para mostrar qué ocurre hasta que venzan las marcas. Cambiar la configuración de sensores, la cámara, el escenario o el seguimiento manual abre una sesión en `/anda/reinicio_seguimiento`, vacía las colas y reinicia la deriva y el generador aleatorio. El botón **Volver al inicio** también restaura la pose de partida.
+- El TF de adquisición se envía junto con cada nube. El consumidor toma la captura vigente más reciente con TF disponible y espera hasta 150 ms tras recibir una nube que todavía carece de TF. La proyección actualiza internamente la pose de presentación a unos 30 Hz cuando hay seguimiento. Eso permite distinguir el error al registrar una captura del que se ve al presentar la marca varios instantes después.
 
-## Primera persona
+## Visualización y evaluación
 
-`/anda/sim/gafas/image_raw` muestra una vista monocular con 96° horizontales de entorno por defecto. La detección conserva la cámara sintética de aproximadamente 83° horizontales y 55° verticales en `/anda/sim/camara/image_raw`. La apertura de las pantallas se calcula aparte como 52° diagonales a 16:10, unos 45° horizontales y 29° verticales. El renderizador dibuja las marcas sobre los impactos visibles de los rayos con el piso dentro de esa apertura. Un marco cian opaco de 2 píxeles delimita el área de proyección y se puede ocultar desde el panel.
+`/anda/sim/gafas/image_raw` combina un fondo monocular de 96° horizontales por defecto, desde la pose real, con marcas de color configurado reproyectadas usando la pose estimada. El marco cian delimita una abertura de 52° diagonales a 16:10 con los ajustes iniciales. El renderizador compone polígonos sobre los rayos dentro de la abertura y prescinde de la clasificación real y de la oclusión del entorno. Así exhibe marcas flotantes y las que terminan sobre obstáculos o césped. En RViz, `/anda/lineas` publica las marcas nominales en `odom`, con una elevación de dibujo de 1,2 cm para separarlas de la malla.
 
-Las marcas son rojas y tienen 6,7 cm de grosor en el suelo. La casa usa paredes gris azulado y juntas de piso más oscuras para distinguir las superficies en la cámara y en RViz.
+| Tópico de diagnóstico | Contenido JSON |
+| --- | --- |
+| `/anda/evaluacion/suelo` | Precisión, recuperación de suelo observado y total, IoU, número de puntos recibidos y falsos positivos por clase real. |
+| `/anda/evaluacion/lineas` | Estado, edad al recibir, tiempo de cálculo, latencia captura–publicación, descartes por vigencia o TF, y cantidad de marcas. |
+| `/anda/evaluacion/sensor` | Error real–estimado y estado de seguimiento. Auditoría de la huella física de las marcas, error de registro, altura, salto entre mediciones y desplazamiento desde la aparición del ID. |
 
-## Diagnóstico
-
-Agrega `rviz:=false` al launch para ejecutar los nodos sin la interfaz gráfica. Cada ejecución separa su cámara, TF y marcadores en un dominio ROS propio. Para inspeccionar una sesión desde otra terminal, usa el dominio indicado al arrancar. Si imprime `ROS_DOMAIN_ID=40`, ejecuta los siguientes comandos.
+Con `rviz:=false`, el launch ejecuta los nodos en modo laboratorio. Puedes fijar el dominio con `dominio_ros:=40` o usar el que imprima el launch.
 
 ```bash
-ROS_DOMAIN_ID=40 ros2 topic list
-ROS_DOMAIN_ID=40 ros2 topic echo /anda/lineas --once --field markers
-ROS_DOMAIN_ID=40 ros2 param set /anda_lineas modo dinamico
+ROS_DOMAIN_ID=40 ros2 topic list --no-daemon
+ROS_DOMAIN_ID=40 ros2 topic echo /anda/evaluacion/suelo std_msgs/msg/String --once
+ROS_DOMAIN_ID=40 ros2 topic echo /anda/evaluacion/lineas std_msgs/msg/String --once
+ROS_DOMAIN_ID=40 ros2 topic echo /anda/evaluacion/sensor std_msgs/msg/String --once
+colcon test --packages-select anda_sim
 ```
 
-También puedes fijar el dominio con `dominio_ros:=40` al arrancar. El panel y RViz lo reciben automáticamente.
-
-`/anda/lineas` publica un `visualization_msgs/MarkerArray` con ID y opacidad por marca. Cada publicación incluye las marcas visibles y las acciones de borrado pendientes para RViz.
-
-Las pruebas de anclaje y proyección se ejecutan con `colcon test --packages-select anda_sim`.
-
-## Qué puedes modificar
-
-| Archivo | Qué controla |
-| --- | --- |
-| [mundos.py](anda_sim/mundos.py) | Dimensiones, colores, muebles y obstáculos. El sendero exterior usa una huella de pavimento común para la malla de RViz y la cámara. |
-| [recorridos.py](anda_sim/recorridos.py) | Curvas que definen la forma del sendero exterior. |
-| [movimiento.py](anda_sim/movimiento.py) | Movimiento relativo a la mirada y colisiones con las cajas y el perímetro del escenario. |
-| [controles.py](anda_sim/controles.py) | Panel de movimiento, cabeza, anclaje y vista. |
-| [escena.py](anda_sim/escena.py) | Pose, RGB, calibración, impactos de rayos y clases simuladas. |
-| [corredor.py](anda_sim/corredor.py) | Detección del corredor y propuesta de marcas. |
-| [anclaje.py](anda_sim/anclaje.py) | Trayecto en coordenadas del mundo, histéresis y transiciones. |
-| [lineas.py](anda_sim/lineas.py) | Sincronización de nube y TF, modo activo y publicación de marcas. |
-| [proyeccion.py](anda_sim/proyeccion.py) | Óptica y composición del POV de las gafas. |
-| [suelo.launch.py](launch/suelo.launch.py) | Inicio de los nodos, argumentos y aislamiento del dominio ROS. |
-| [suelo.rviz](config/suelo.rviz) | Tópicos y vistas que muestra RViz. |
-
-La guía de integración describe los mensajes y las transformaciones necesarios para probar el nodo de marcas con sensores reales. [Integración con gafas](../../docs/integracion-gafas.md)
+Consulta la [evaluación de fase 2](../../docs/evaluacion-fase-2.md) y el [contrato para gafas reales](../../docs/integracion-gafas.md).

@@ -37,6 +37,16 @@ Visualization Manager:
       Enabled: false
       Topic:
         Value: /anda/sim/camara/image_raw
+        Reliability Policy: Best Effort
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Nube de la cámara ideal
+      Enabled: false
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Topic:
+        Value: /anda/sim/ideal/nube
+        Reliability Policy: Best Effort
     - Class: rviz_default_plugins/TF
       Name: Pose de las gafas
       Enabled: true

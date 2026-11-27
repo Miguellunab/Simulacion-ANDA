@@ -3,7 +3,7 @@ from setuptools import find_packages, setup
 
 setup(
     name='anda_sim',
-    version='0.1.0',
+    version='0.2.0',
     packages=find_packages(),
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/anda_sim']),
@@ -20,6 +20,7 @@ setup(
     entry_points={'console_scripts': [
         'controles = anda_sim.controles:main',
         'escena = anda_sim.escena:main',
+        'evaluacion = anda_sim.evaluacion:main',
         'lineas = anda_sim.lineas:main',
     ]},
 )

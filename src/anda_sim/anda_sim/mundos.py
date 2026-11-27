@@ -92,7 +92,12 @@ EXTERIOR = (
     *(caja(11.9, y, 12.1, y + 0.20, 0, 0.79, (213, 131, 58))
       for y in (1.37, 3.08, -2.90)),
 )
-CAJAS = {'interior': INTERIOR, 'exterior': EXTERIOR}
+ESTRES = (
+    *INTERIOR,
+    caja(2.30, -0.90, 2.55, 0.90, 0, 0.065, PORCELANA),
+    caja(3.25, 0.30, 4.75, 2.45, 0, 0.43, PORCELANA),
+)
+CAJAS = {'interior': INTERIOR, 'exterior': EXTERIOR, 'estres': ESTRES}
 
 
 def distancia_al_tramo(puntos, a, b):

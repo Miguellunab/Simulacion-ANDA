@@ -11,19 +11,37 @@ OBSTACULO = 4
 
 ODOM = 'odom'
 OPTICAL = 'glasses_optical'
+MUNDO_REAL = 'anda_mundo_real'
+OPTICAL_REAL = 'glasses_optical_real'
 RUMBO = 'anda_rumbo'
 MARCAS = '/anda/lineas'
 COLOR_MARCA = (234, 40, 49)
+ELEVACION_RVIZ = 0.012
 REINICIO_SEGUIMIENTO = '/anda/reinicio_seguimiento'
-VIGENCIA_MARCAS_NS = 350_000_000
+NUBE = '/anda/sensor/nube'
+NUBE_IDEAL = '/anda/sim/ideal/nube'
+ETIQUETAS = '/anda/sim/referencia/etiquetas'
+PREDICCION = '/anda/percepcion/prediccion'
+METRICAS_SENSOR = '/anda/evaluacion/sensor'
+METRICAS_LINEAS = '/anda/evaluacion/lineas'
+METRICAS_SUELO = '/anda/evaluacion/suelo'
 CLOUD_DTYPE = np.dtype([
-    ('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('rgb', '<u4'), ('label', '<u4'),
+    ('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('rgb', '<u4'), ('pixel', '<u4'),
 ])
-CLOUD_FIELDS = [
-    PointField(name=name, offset=4 * i, count=1,
-               datatype=PointField.FLOAT32 if i < 3 else PointField.UINT32)
-    for i, name in enumerate(CLOUD_DTYPE.names)
-]
+IDEAL_DTYPE = np.dtype(CLOUD_DTYPE.descr + [('label', '<u4')])
+PREDICCION_DTYPE = np.dtype([('pixel', '<u4'), ('label', '<u4')])
+
+
+def campos_nube(dtype):
+    return [PointField(name=nombre, offset=dtype.fields[nombre][1], count=1,
+                       datatype=PointField.FLOAT32 if dtype[nombre].kind == 'f'
+                       else PointField.UINT32)
+            for nombre in dtype.names]
+
+
+CLOUD_FIELDS = campos_nube(CLOUD_DTYPE)
+IDEAL_FIELDS = campos_nube(IDEAL_DTYPE)
+PREDICCION_FIELDS = campos_nube(PREDICCION_DTYPE)
 
 
 def rotar(puntos, q):

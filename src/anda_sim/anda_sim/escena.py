@@ -11,15 +11,18 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from sensor_msgs_py.point_cloud2 import create_cloud
-from std_msgs.msg import Header
+from rcl_interfaces.msg import SetParametersResult
+from std_msgs.msg import Header, String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
 
-from .ajustes import CABEZA, POSE, VISTA, declarar
+from .ajustes import CABEZA, CAMARAS, POSE, SENSORES, VISTA, declarar, leer
+from .evaluacion import AuditorMarcas, error_pose
 from .ejecucion import ejecutar
 from .geometria import (
-    CLOUD_DTYPE, CLOUD_FIELDS, MARCAS, ODOM, OPTICAL, REINICIO_SEGUIMIENTO, RUMBO,
-    SUELO, VIGENCIA_MARCAS_NS, rotar, xyz,
+    CLOUD_DTYPE, CLOUD_FIELDS, ELEVACION_RVIZ, ETIQUETAS, IDEAL_DTYPE, IDEAL_FIELDS, MARCAS,
+    METRICAS_SENSOR, MUNDO_REAL, NUBE, NUBE_IDEAL, ODOM, OPTICAL, OPTICAL_REAL,
+    REINICIO_SEGUIMIENTO, RUMBO, SUELO, rotar, xyz,
 )
 from .movimiento import (
     ALTURA_MAXIMA_GAFAS, MANDO_MARCHA, POSICIONES_INICIALES, Oscilacion, avanzar,
@@ -27,9 +30,12 @@ from .movimiento import (
 )
 from .mundos import ALTURA_SUELO, CAJAS, FONDO, JUNTAS_PISO, PAVIMENTO, pavimento
 from .proyeccion import PlanoImagen, VistaGafas
+from .sensores import Sensores
+from .telemetria import publicar_json, sello_ns
 
 
 LINK = 'glasses_link'
+LINK_REAL = 'glasses_link_real'
 CAMARA = PlanoImagen(256, 152, 255 / 1.76, 151 / 1.04)
 ESQUINAS = np.array(list(product((False, True), repeat=3)))
 MANDO_VIGENTE_NS = 200_000_000
@@ -110,7 +116,7 @@ def marcadores_escena(escenario, cajas):
         marcador.scale = Vector3(x=float(tamano[0]), y=float(tamano[1]), z=float(tamano[2]))
         objetos.append(marcador)
 
-    if escenario == 'interior':
+    if escenario != 'exterior':
         juntas = figura('piso', 0, Marker.LINE_LIST, JUNTAS_PISO)
         juntas.scale.x = 0.012
         z = ALTURA_SUELO + 0.003
@@ -131,20 +137,23 @@ def marcadores_escena(escenario, cajas):
 class Escena(Node):
     def __init__(self):
         super().__init__('anda_escena')
-        for ajustes in (POSE, CABEZA, VISTA):
+        for ajustes in (POSE, CABEZA, VISTA, SENSORES):
             declarar(self, ajustes)
         self.declare_parameter('mostrar_marco', True)
         self.declare_parameter('escenario', 'interior')
         self.declare_parameter('tracking', True)
         self.declare_parameter('reinicio', 0)
+        self.declare_parameter('camara', CAMARAS[0])
+        self.declare_parameter('semilla', 42)
+        self.add_on_set_parameters_callback(self.validar)
         self.escenario = None
         self.pose_anterior = None
         self.captura = None
         self.mando = None
         self.reinicio = None
-        self.tracking = None
+        self.config_sensor = None
         self.oscilacion = Oscilacion()
-        self.marcas = []
+        self.marcas = {}
         self.corte = None
         self.optica_pov = None
         self.pov_anterior = None
@@ -155,25 +164,42 @@ class Escena(Node):
 
         self.tf = TransformBroadcaster(self)
         self.tf_estatico = StaticTransformBroadcaster(self)
-        optico = TransformStamped(
-            header=Header(stamp=self.get_clock().now().to_msg(), frame_id=LINK),
-            child_frame_id=OPTICAL,
-        )
-        optico.transform.rotation = Quaternion(x=-0.5, y=0.5, z=-0.5, w=0.5)
-        self.tf_estatico.sendTransform(optico)
+        sello = self.get_clock().now().to_msg()
+        union = TransformStamped(header=Header(stamp=sello, frame_id=ODOM),
+                                 child_frame_id=MUNDO_REAL)
+        union.transform.rotation.w = 1.0
+        estaticas = [union]
+        for enlace, optica in ((LINK, OPTICAL), (LINK_REAL, OPTICAL_REAL)):
+            optico = TransformStamped(header=Header(stamp=sello, frame_id=enlace),
+                                      child_frame_id=optica)
+            optico.transform.rotation = Quaternion(x=-0.5, y=0.5, z=-0.5, w=0.5)
+            estaticas.append(optico)
+        self.tf_estatico.sendTransform(estaticas)
 
-        self.nube = self.create_publisher(PointCloud2, '/anda/sensor/nube', qos_profile_sensor_data)
-        self.imagen = self.create_publisher(Image, '/anda/sim/camara/image_raw', 1)
-        self.info = self.create_publisher(CameraInfo, '/anda/sim/camara/camera_info', 1)
+        self.nube = self.create_publisher(PointCloud2, NUBE, qos_profile_sensor_data)
+        self.ideal = self.create_publisher(PointCloud2, NUBE_IDEAL, qos_profile_sensor_data)
+        self.etiquetas = self.create_publisher(Image, ETIQUETAS, qos_profile_sensor_data)
+        self.imagen = self.create_publisher(Image, '/anda/sim/camara/image_raw', qos_profile_sensor_data)
+        self.info = self.create_publisher(
+            CameraInfo, '/anda/sim/camara/camera_info', qos_profile_sensor_data)
         self.pov = self.create_publisher(Image, '/anda/sim/gafas/image_raw', qos_profile_sensor_data)
+        self.metricas = self.create_publisher(String, METRICAS_SENSOR, 10)
         estatico = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.escena = self.create_publisher(MarkerArray, '/anda/sim/escena', estatico)
         self.aviso_reinicio = self.create_publisher(Sello, REINICIO_SEGUIMIENTO, estatico)
+        self.sincronizar_escena()
         self.create_subscription(MarkerArray, MARCAS, self.recibir_marcas, estatico)
         self.create_subscription(TwistStamped, MANDO_MARCHA, self.recibir_marcha, 1)
-        self.create_timer(0.10, self.publicar)
+        self.create_timer(0.01, self.publicar)
         self.create_timer(0.033, self.publicar_pose)
         self.create_timer(0.05, self.publicar_pov)
+        self.create_timer(0.10, self.publicar_metricas)
+
+    def validar(self, parametros):
+        valido = all((p.name != 'camara' or p.value in CAMARAS)
+                     and (p.name != 'semilla' or p.value >= 0) for p in parametros)
+        return SetParametersResult(successful=valido,
+                                   reason='' if valido else 'Cámara o semilla fuera de rango.')
 
     def cambiar_escena(self, nombre):
         self.escenario = nombre
@@ -197,7 +223,7 @@ class Escena(Node):
         clases[(objetos == 0) & ~superficie] = 0
         piso = np.flatnonzero(superficie)
         xy = puntos[piso, :2]
-        if self.escenario == 'interior':
+        if self.escenario != 'exterior':
             fraccion = xy - np.round(xy / 0.60) * 0.60
             juntas = np.any(np.abs(fraccion) < 0.012, axis=1)
             rgb[piso[juntas]] = JUNTAS_PISO
@@ -205,6 +231,9 @@ class Escena(Node):
             camino = pavimento().contiene(xy)
             clases[piso[camino]] = SUELO
             rgb[piso[camino]] = PAVIMENTO
+            mezcla = self.ajustes_sensor['camuflaje_pct'] / 100
+            cesped = piso[~camino]
+            rgb[cesped] = np.round(rgb[cesped] * (1 - mezcla) + np.array(PAVIMENTO) * mezcla)
             # Variación leve, anclada en el mundo, para la imagen de la cámara.
             textura = (4 * np.sin(xy[:, 0] * 48) * np.sin(xy[:, 1] * 36)).astype(np.int16)
             rgb[piso] = np.clip(rgb[piso] + textura[:, None], 0, 255)
@@ -218,17 +247,33 @@ class Escena(Node):
         if cambio:
             self.cambiar_escena(escenario)
         reinicio = self.get_parameter('reinicio').value
-        tracking = self.get_parameter('tracking').value
+        camara, tracking, semilla = (p.value for p in self.get_parameters(
+            ['camara', 'tracking', 'semilla']))
+        ajustes = leer(self, SENSORES)
+        config = (camara, tracking, semilla, ajustes)
         if cambio or reinicio != self.reinicio:
             x, y, self.rumbo_inicial = POSICIONES_INICIALES[escenario]
             self.posicion = (x, y)
             self.mando = None
             self.oscilacion = Oscilacion()
-        if cambio or reinicio != self.reinicio or tracking != self.tracking:
+        if cambio or reinicio != self.reinicio or config != self.config_sensor:
             self.corte = self.get_clock().now()
-            self.marcas = []
+            instante = self.corte.nanoseconds / 1e9
+            self.ajustes_sensor = ajustes
+            self.sensores = Sensores(semilla, instante)
+            self.sensores.guardar_pose(instante, self.estado_pose(), self.estado_base())
+            self.siguiente_captura = instante
+            self.ultima_estimada = None
+            self.ultima_captura = None
+            self.ultima_entrega = None
+            self.ultimo_sello_entregado = None
+            self.capturas = self.entregas = 0
+            self.marcas.clear()
+            self.auditor = AuditorMarcas()
+            self.pose_anterior = self.pov_anterior = None
             self.aviso_reinicio.publish(self.corte.to_msg())
-        self.reinicio, self.tracking = reinicio, tracking
+        self.reinicio, self.tracking, self.camara = reinicio, tracking, camara
+        self.config_sensor = config
 
     def recibir_marcha(self, mensaje):
         avance, lateral = mensaje.twist.linear.x, mensaje.twist.linear.y
@@ -250,26 +295,37 @@ class Escena(Node):
 
     def publicar(self):
         self.sincronizar_escena()
-        if not self.tracking:
+        ahora = self.get_clock().now()
+        instante = ahora.nanoseconds / 1e9
+        cola = self.sensores.cola
+        if not self.seguimiento(instante):
+            cola.clear()
             return
+        if instante >= self.siguiente_captura:
+            ideal = self.camara == 'ideal'
+            periodo = 0.1 if ideal else 1 / self.ajustes_sensor['frecuencia_hz']
+            self.siguiente_captura = max(self.siguiente_captura + periodo, instante + 0.001)
+            estado, base = self.estado_pose(), self.estado_base()
+            self.sensores.guardar_pose(instante, estado, base)
+            pose, rumbo = (estado, base) if ideal else self.sensores.estimar(
+                instante, self.ajustes_sensor)
+            if estado != self.pose_anterior:
+                self.captura = self.capturar(estado)
+                self.pose_anterior = estado
+            latencia = 0.0 if ideal else self.ajustes_sensor['latencia_ms'] / 1000
+            cola.append((instante + latencia, ahora.to_msg(), pose, rumbo, self.captura))
+            self.ultima_captura = ahora.nanoseconds
+            self.capturas += 1
+        while cola and cola[0][0] <= instante:
+            _, sello, pose, rumbo, captura = cola.popleft()
+            self.entregar(sello, pose, rumbo, captura)
+            self.ultima_entrega = self.get_clock().now().nanoseconds
+            self.ultimo_sello_entregado = sello_ns(sello)
+            self.entregas += 1
 
-        estado = (self.escenario, *self.estado_pose())
-        if estado != self.pose_anterior:
-            self.captura = self.capturar(*estado[1:])
-            self.pose_anterior = estado
-
-        # La pose y todos los mensajes comparten el sello de la captura sintética.
-        # Al estar quieto se reutiliza la geometría, con la pose aún vigente.
-        sello = self.get_clock().now().to_msg()
-        pose, nube, info, imagen = self.captura
-        for mensaje in self.captura:
-            mensaje.header.stamp = sello
-        rumbo = pose_gafas(*self.estado_base(), marco=RUMBO)
-        rumbo.header.stamp = sello
-        self.tf.sendTransform([pose, rumbo])
-        self.nube.publish(nube)
-        self.info.publish(info)
-        self.imagen.publish(imagen)
+    def seguimiento(self, instante):
+        return self.tracking and (self.camara == 'ideal' or
+                                  self.sensores.seguimiento(instante, self.ajustes_sensor))
 
     def publicar_pose(self):
         self.sincronizar_escena()
@@ -286,10 +342,17 @@ class Escena(Node):
                 self.posicion = avanzar(self.posicion, paso, self.cajas[0], self.obstaculos)
         recorrido = hypot(self.posicion[0] - anterior[0], self.posicion[1] - anterior[1])
         self.oscilacion.avanzar(recorrido, transcurrido, self.get_parameter('temblor_hz').value)
-        if self.tracking:
-            pose = pose_gafas(*self.estado_pose())
-            pose.header.stamp = ahora.to_msg()
-            self.tf.sendTransform(pose)
+        estado = self.estado_pose()
+        real = pose_gafas(*estado, marco=LINK_REAL)
+        real.header.frame_id = MUNDO_REAL
+        real.header.stamp = ahora.to_msg()
+        self.tf.sendTransform(real)
+        instante = ahora.nanoseconds / 1e9
+        self.sensores.guardar_pose(instante, estado, self.estado_base())
+        if self.seguimiento(instante):
+            estimada = (estado if self.camara == 'ideal'
+                        else self.sensores.estimar(instante, self.ajustes_sensor)[0])
+            self.ultima_estimada = pose_gafas(*estimada).transform
 
     def renderizar(self, pose, plano, rayos, pixeles):
         origen = xyz(pose.transform.translation)
@@ -305,18 +368,41 @@ class Escena(Node):
         imagen[validos] = rgb
         return imagen, validos, distancias[validos], mundo, clases, rgb
 
-    def capturar(self, *estado):
+    def capturar(self, estado):
         pose = pose_gafas(*estado)
         imagen, validos, distancias, _, clases, rgb = self.renderizar(
             pose, CAMARA, self.rayos_link, self.pixeles_camara)
         puntos = self.rayos[validos] * distancias[:, None]
-        datos = np.empty(len(puntos), dtype=CLOUD_DTYPE)
-        datos['x'], datos['y'], datos['z'] = puntos.T
-        datos['label'] = clases
         r, g, b = rgb.astype(np.uint32).T
-        datos['rgb'] = (r << 16) | (g << 8) | b
-        cabecera = Header(frame_id=OPTICAL)
-        nube = create_cloud(cabecera, CLOUD_FIELDS, datos)
+        return puntos, np.flatnonzero(validos), (r << 16) | (g << 8) | b, clases, imagen
+
+    def entregar(self, sello, pose, rumbo, captura):
+        puntos, pixeles, rgb, clases, imagen = captura
+        cabecera = Header(stamp=sello, frame_id=OPTICAL)
+        ideal = self.camara == 'ideal'
+        if ideal:
+            conservar = slice(None)
+        else:
+            puntos, conservar = self.sensores.degradar(puntos, self.ajustes_sensor)
+        datos = np.empty(len(puntos), dtype=IDEAL_DTYPE if ideal else CLOUD_DTYPE)
+        datos['x'], datos['y'], datos['z'] = puntos.T
+        datos['rgb'], datos['pixel'] = rgb[conservar], pixeles[conservar]
+        if ideal:
+            datos['label'] = clases
+        estimada = pose_gafas(*pose)
+        intencion = pose_gafas(*rumbo, marco=RUMBO)
+        for tf in (estimada, intencion):
+            tf.header.stamp = sello
+        self.tf.sendTransform([estimada, intencion])
+        if ideal:
+            self.ideal.publish(create_cloud(cabecera, IDEAL_FIELDS, datos))
+        else:
+            self.nube.publish(create_cloud(cabecera, CLOUD_FIELDS, datos))
+        etiquetas = np.zeros(CAMARA.alto * CAMARA.ancho, dtype=np.uint8)
+        etiquetas[pixeles] = clases
+        self.etiquetas.publish(Image(
+            header=Header(stamp=sello, frame_id=OPTICAL_REAL), encoding='mono8',
+            width=CAMARA.ancho, height=CAMARA.alto, step=CAMARA.ancho, data=etiquetas.tobytes()))
         fx, fy, cx, cy = CAMARA.fx, CAMARA.fy, CAMARA.cx, CAMARA.cy
         info = CameraInfo(
             header=cabecera, height=CAMARA.alto, width=CAMARA.ancho, distortion_model='plumb_bob',
@@ -324,22 +410,46 @@ class Escena(Node):
             r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             p=[fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0],
         )
-        return pose, nube, info, imagen_rgb(CAMARA, imagen, cabecera)
+        self.info.publish(info)
+        self.imagen.publish(imagen_rgb(CAMARA, imagen, cabecera))
 
     def recibir_marcas(self, mensaje):
         if not self.tracking:
             return
-        marcas = []
+        marcas = {}
         ahora = self.get_clock().now()
         for marca in mensaje.markers:
             if marca.action != Marker.ADD or len(marca.points) != 2:
                 continue
             sello = Time.from_msg(marca.header.stamp, clock_type=ahora.clock_type)
             if sello >= self.corte:
-                caducidad = sello.nanoseconds + VIGENCIA_MARCAS_NS
-                extremos = np.array([(p.x, p.y) for p in marca.points])
-                marcas.append((caducidad, (extremos, marca.color.a, marca.scale.x)))
+                restante = marca.lifetime.sec * 10**9 + marca.lifetime.nanosec
+                extremos = np.array([(p.x, p.y, p.z - ELEVACION_RVIZ) for p in marca.points])
+                color = 255 * np.array([marca.color.r, marca.color.g, marca.color.b])
+                marcas[marca.id] = (ahora.nanoseconds + restante,
+                                    (extremos, marca.color.a, marca.scale.x, color))
         self.marcas = marcas
+
+    def marcas_activas(self, ahora):
+        return {i: marca for i, (vence, marca) in self.marcas.items() if vence > ahora.nanoseconds}
+
+    def publicar_metricas(self):
+        self.sincronizar_escena()
+        ahora = self.get_clock().now()
+        real = pose_gafas(*self.estado_pose()).transform
+        estimada = self.ultima_estimada
+        activo = self.seguimiento(ahora.nanoseconds / 1e9)
+        posicion, angular = error_pose(real, estimada) if estimada is not None else (None, None)
+        marcas = self.marcas_activas(ahora) if estimada is not None else {}
+        auditoria = self.auditor.auditar(marcas, real, estimada, self.cajas, self.escenario)
+        publicar_json(self.metricas, sello_ns=ahora.nanoseconds, camara=self.camara,
+                      escenario=self.escenario, seguimiento=activo, pose_retenida=(
+                          not activo and estimada is not None),
+                      error_posicion_cm=posicion, error_orientacion_deg=angular,
+                      capturas=self.capturas, entregas=self.entregas,
+                      ultima_captura_ns=self.ultima_captura, ultima_entrega_ns=self.ultima_entrega,
+                      ultimo_sello_entregado_ns=self.ultimo_sello_entregado,
+                      **auditoria)
 
     def publicar_pov(self):
         self.sincronizar_escena()
@@ -354,17 +464,17 @@ class Escena(Node):
         vista = self.vista
         if estado != self.pov_anterior:
             pose = pose_gafas(*estado[1:])
-            fondo, validos, _, mundo, clases, _ = self.renderizar(
-                pose, vista.plano, vista.rayos, vista.pixeles)
-            piso = clases == SUELO
-            self.fondo_pov = fondo, np.flatnonzero(validos)[piso], mundo[piso]
+            self.fondo_pov = self.renderizar(pose, vista.plano, vista.rayos, vista.pixeles)[0]
             self.pov_anterior = estado
         ahora = self.get_clock().now()
-        marcas = [marca for vence, marca in self.marcas if vence > ahora.nanoseconds]
-        imagen = vista.componer(*self.fondo_pov, marcas, opacidad / 100,
+        pose = self.ultima_estimada
+        marcas = self.marcas_activas(ahora).values() if pose is not None else ()
+        origen = xyz(pose.translation) if pose is not None else np.zeros(3)
+        rotacion = rotar(np.eye(3), pose.rotation) if pose is not None else np.eye(3)
+        imagen = vista.componer(self.fondo_pov, origen, rotacion, marcas, opacidad / 100,
                                 self.get_parameter('mostrar_marco').value)
         self.pov.publish(imagen_rgb(vista.plano, imagen, Header(
-            stamp=ahora.to_msg(), frame_id=OPTICAL)))
+            stamp=ahora.to_msg(), frame_id=OPTICAL_REAL)))
 
 
 def main():
