@@ -210,10 +210,11 @@ def main():
     opciones.add_argument('--casos', nargs='+', choices=list(CASOS), default=list(CASOS))
     opciones.add_argument('--comparables', action='store_true',
                           help='Ejecuta solo los casos disponibles en la etiqueta anda-fase-2.')
-    opciones.add_argument('--perceptor', choices=('codex', 'fase2c', 'ambos'), default='fase2c',
+    opciones.add_argument('--perceptor', choices=('basico_v1', 'codex', 'fase2c', 'ambos', 'todos'),
+                          default='basico_v1',
                           help='Perceptor a evaluar contra suelo.launch.py.')
     opciones.add_argument('--sin-memoria', action='store_true',
-                          help='Desactiva la memoria espacial 6DoF al evaluar fase2c.')
+                          help='Desactiva la memoria espacial 6DoF al evaluar fase2c o basico_v1.')
     args = opciones.parse_args()
     rclpy.init()
     nodo = Ensayo()
@@ -225,16 +226,21 @@ def main():
         if any(grafo[nombre] > 1 for nombre in ('anda_escena', 'anda_lineas', 'anda_evaluacion')):
             raise RuntimeError('Hay varias instancias de ANDA en el dominio ROS.')
         seleccion = [n for n in args.casos if not args.comparables or n in CASOS_COMUNES]
-        motores = ('codex', 'fase2c') if args.perceptor == 'ambos' else (args.perceptor,)
+        if args.perceptor == 'ambos':
+            motores = ('basico_v1', 'fase2c')
+        elif args.perceptor == 'todos':
+            motores = ('basico_v1', 'fase2c', 'codex')
+        else:
+            motores = (args.perceptor,)
         inicio = monotonic_ns()
         paso = 0
         for motor in motores:
-            mem = False if (motor == 'fase2c' and args.sin_memoria) else True
+            mem = False if (motor in ('basico_v1', 'fase2c') and args.sin_memoria) else True
             for nombre in seleccion:
                 resultado = nodo.ensayo(nombre, CASOS[nombre], inicio + paso, args.segundos,
                                         perceptor=motor, memoria_6dof=mem)
                 paso += 1
-                clave = f'{motor}:{nombre}' if args.perceptor == 'ambos' else nombre
+                clave = f'{motor}:{nombre}' if len(motores) > 1 else nombre
                 print(json.dumps({clave: resultado}, ensure_ascii=False), flush=True)
     finally:
         nodo.destroy_node()

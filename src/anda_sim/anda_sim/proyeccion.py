@@ -81,20 +81,39 @@ class VistaGafas:
                 continue
             transversal = np.array([-delta[1], delta[0], 0.0]) / horizontal
             normal = np.cross(delta, transversal)
-            denominador = np.einsum('ij,j->i', rayos, normal)
-            distancia = np.divide((a - origen) @ normal, denominador,
-                                  out=np.zeros_like(denominador),
-                                  where=abs(denominador) > 1e-8)
-            local = origen - a + rayos * distancia[:, None]
-            avance = np.einsum('ij,j->i', local, delta) / (delta @ delta)
-            lateral = np.einsum('ij,j->i', local, transversal)
-            cubierta = ((distancia > 0.05) & (avance >= 0.0) & (avance <= 1.0)
-                        & (abs(lateral) <= ancho / 2) & (alfa > intensidad))
+            numerador = float((a - origen) @ normal)
+            if abs(numerador) <= 1e-12:
+                continue
+            denominador = rayos @ normal
+            if numerador > 0.0:
+                cand = (denominador > 1e-8) & (denominador < numerador / 0.05)
+            else:
+                cand = (denominador < -1e-8) & (denominador > numerador / 0.05)
+            if not cand.any():
+                continue
+            idx_c = np.flatnonzero(cand)
+            distancia = numerador / denominador[idx_c]
             if limite is not None:
-                cubierta &= distancia <= limite
-            intensidad[cubierta] = alfa
+                en_rango = distancia <= limite[idx_c]
+                if not en_rango.any():
+                    continue
+                idx_c = idx_c[en_rango]
+                distancia = distancia[en_rango]
+            delta2 = float(delta @ delta)
+            local = (origen - a) + rayos[idx_c] * distancia[:, None]
+            avance = (local @ delta) / delta2
+            lateral = local @ transversal
+            cubierta = (
+                (avance >= 0.0) & (avance <= 1.0)
+                & (np.abs(lateral) <= ancho / 2)
+                & (alfa > intensidad[idx_c])
+            )
+            if not cubierta.any():
+                continue
+            sel = idx_c[cubierta]
+            intensidad[sel] = alfa
             mezcla = opacidad * alfa
-            pixeles = self.indices[cubierta]
+            pixeles = self.indices[sel]
             imagen[pixeles] = fondo[pixeles] * (1 - mezcla) + np.asarray(color) * mezcla
         if mostrar_marco:
             imagen[self.marco] = (0, 215, 255)

@@ -59,13 +59,17 @@ def impactos(origen, rayos, cajas, regiones):
         salida = np.full(forma, np.inf)
         for bajo, alto, origen_eje, inverso, paralelo in zip(
                 caja.minimo, caja.maximo, origen, inversos, paralelos):
-            inverso = inverso[region]
-            paralelo = paralelo[region]
-            a = (bajo - origen_eje) * inverso
-            b = (alto - origen_eje) * inverso
-            dentro = bajo <= origen_eje <= alto
-            cerca = np.where(paralelo, -np.inf if dentro else np.inf, np.minimum(a, b))
-            lejos = np.where(paralelo, np.inf if dentro else -np.inf, np.maximum(a, b))
+            inv_r = inverso[region]
+            par_r = paralelo[region]
+            a = (bajo - origen_eje) * inv_r
+            b = (alto - origen_eje) * inv_r
+            if par_r.any():
+                dentro = bajo <= origen_eje <= alto
+                cerca = np.where(par_r, -np.inf if dentro else np.inf, np.minimum(a, b))
+                lejos = np.where(par_r, np.inf if dentro else -np.inf, np.maximum(a, b))
+            else:
+                cerca = np.minimum(a, b)
+                lejos = np.maximum(a, b)
             np.maximum(entrada, cerca, out=entrada)
             np.minimum(salida, lejos, out=salida)
         if caja.pendiente:
@@ -184,6 +188,9 @@ class Escena(Node):
         self.declare_parameter('camara', CAMARAS[0])
         self.declare_parameter('semilla', 42)
         self.add_on_set_parameters_callback(self.validar)
+        if hasattr(self, 'add_post_set_parameters_callback'):
+            self.add_post_set_parameters_callback(lambda _: setattr(self, '_params_sucios', True))
+        self._params_sucios = True
         self.escenario = None
         self.pose_anterior = None
         self.captura = None
@@ -237,6 +244,8 @@ class Escena(Node):
     def validar(self, parametros):
         valido = all((p.name != 'camara' or p.value in CAMARAS)
                      and (p.name != 'semilla' or p.value >= 0) for p in parametros)
+        if valido and not hasattr(self, 'add_post_set_parameters_callback'):
+            self._params_sucios = True
         return SetParametersResult(successful=valido,
                                    reason='' if valido else 'Cámara o semilla fuera de rango.')
 
@@ -287,6 +296,9 @@ class Escena(Node):
         return rgb, clases
 
     def sincronizar_escena(self):
+        if not self._params_sucios:
+            return
+        self._params_sucios = False
         escenario = self.get_parameter('escenario').value
         if escenario not in CAJAS:
             escenario = 'interior'
@@ -296,6 +308,12 @@ class Escena(Node):
         reinicio = self.get_parameter('reinicio').value
         camara, tracking, semilla = (p.value for p in self.get_parameters(
             ['camara', 'tracking', 'semilla']))
+        self._pose_params = leer(self, POSE)
+        self._cabeza_params = leer(self, CABEZA)
+        self._vista_params = leer(self, VISTA)
+        self._marcha_independiente = self.get_parameter('marcha_independiente').value
+        self._ocultar_oclusiones = self.get_parameter('ocultar_oclusiones').value
+        self._mostrar_marco = self.get_parameter('mostrar_marco').value
         ajustes = leer(self, SENSORES)
         config = (camara, tracking, semilla, ajustes)
         if cambio or reinicio != self.reinicio:
@@ -331,15 +349,14 @@ class Escena(Node):
             self.mando = (sello, max(-1.0, min(1.0, avance)), max(-1.0, min(1.0, lateral)))
 
     def estado_base(self):
-        altura, inclinacion, giro = (p.value for p in self.get_parameters(
-            ['altura_m', 'inclinacion_deg', 'giro_deg']))
+        pose = self._pose_params
         terreno = float(altura_terreno(self.posicion, self.cajas)) if self.superficies_elevadas else ALTURA_SUELO
-        return (*self.posicion, altura + terreno - ALTURA_SUELO, inclinacion, self.rumbo_inicial + giro)
+        return (*self.posicion, pose['altura_m'] + terreno - ALTURA_SUELO,
+                pose['inclinacion_deg'], self.rumbo_inicial + pose['giro_deg'])
 
     def estado_pose(self):
         x, y, altura, inclinacion, rumbo = self.estado_base()
-        ajustes = {p.name: p.value for p in self.get_parameters(list(CABEZA))}
-        lateral, vertical, pitch, yaw, roll = self.oscilacion.desplazamiento(ajustes)
+        lateral, vertical, pitch, yaw, roll = self.oscilacion.desplazamiento(self._cabeza_params)
         angulo = radians(rumbo)
         return (x - lateral * sin(angulo), y + lateral * cos(angulo), altura + vertical,
                 inclinacion + pitch, rumbo + yaw, roll)
@@ -396,13 +413,13 @@ class Escena(Node):
         if self.mando is not None:
             sello, avance, lateral = self.mando
             if (avance or lateral) and 0 <= (ahora - sello).nanoseconds < MANDO_VIGENTE_NS:
-                independiente = self.get_parameter('marcha_independiente').value
-                giro = self.get_parameter('rumbo_marcha_deg' if independiente else 'giro_deg').value
+                giro = (self._pose_params['rumbo_marcha_deg']
+                        if self._marcha_independiente else self._pose_params['giro_deg'])
                 paso = paso_desde_mirada(avance, lateral, radians(self.rumbo_inicial + giro),
                                          transcurrido)
                 self.posicion = avanzar(self.posicion, paso, self.cajas[0], self.obstaculos)
         recorrido = hypot(self.posicion[0] - anterior[0], self.posicion[1] - anterior[1])
-        self.oscilacion.avanzar(recorrido, transcurrido, self.get_parameter('temblor_hz').value)
+        self.oscilacion.avanzar(recorrido, transcurrido, self._cabeza_params['temblor_hz'])
         estado = self.estado_pose()
         real = pose_gafas(*estado, marco=LINK_REAL)
         real.header.frame_id = MUNDO_REAL
@@ -458,20 +475,23 @@ class Escena(Node):
             self.ideal.publish(create_cloud(cabecera, IDEAL_FIELDS, datos))
         else:
             self.nube.publish(create_cloud(cabecera, CLOUD_FIELDS, datos))
-        etiquetas = np.zeros(CAMARA.alto * CAMARA.ancho, dtype=np.uint8)
-        etiquetas[pixeles] = clases
-        self.etiquetas.publish(Image(
-            header=Header(stamp=sello, frame_id=OPTICAL_REAL), encoding='mono8',
-            width=CAMARA.ancho, height=CAMARA.alto, step=CAMARA.ancho, data=etiquetas.tobytes()))
-        fx, fy, cx, cy = CAMARA.fx, CAMARA.fy, CAMARA.cx, CAMARA.cy
-        info = CameraInfo(
-            header=cabecera, height=CAMARA.alto, width=CAMARA.ancho, distortion_model='plumb_bob',
-            d=[0.0] * 5, k=[fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0],
-            r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-            p=[fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0],
-        )
-        self.info.publish(info)
-        self.imagen.publish(imagen_rgb(CAMARA, imagen, cabecera))
+        if self.etiquetas.get_subscription_count():
+            etiquetas = np.zeros(CAMARA.alto * CAMARA.ancho, dtype=np.uint8)
+            etiquetas[pixeles] = clases
+            self.etiquetas.publish(Image(
+                header=Header(stamp=sello, frame_id=OPTICAL_REAL), encoding='mono8',
+                width=CAMARA.ancho, height=CAMARA.alto, step=CAMARA.ancho, data=etiquetas.tobytes()))
+        if self.info.get_subscription_count():
+            fx, fy, cx, cy = CAMARA.fx, CAMARA.fy, CAMARA.cx, CAMARA.cy
+            info = CameraInfo(
+                header=cabecera, height=CAMARA.alto, width=CAMARA.ancho, distortion_model='plumb_bob',
+                d=[0.0] * 5, k=[fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0],
+                r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                p=[fx, 0.0, cx, 0.0, 0.0, fy, cy, 0.0, 0.0, 0.0, 1.0, 0.0],
+            )
+            self.info.publish(info)
+        if self.imagen.get_subscription_count():
+            self.imagen.publish(imagen_rgb(CAMARA, imagen, cabecera))
 
     def recibir_marcas(self, mensaje):
         if not self.tracking:
@@ -516,7 +536,10 @@ class Escena(Node):
         self.sincronizar_escena()
         if not self.pov.get_subscription_count():
             return
-        fov, proyeccion, opacidad = (p.value for p in self.get_parameters(list(VISTA)))
+        vista_p = self._vista_params
+        fov = vista_p['fov_pov_deg']
+        proyeccion = vista_p['fov_proyeccion_deg']
+        opacidad = vista_p['opacidad_marcas_pct']
         if self.optica_pov != (fov, proyeccion):
             self.vista = VistaGafas(fov, proyeccion)
             self.optica_pov = (fov, proyeccion)
@@ -536,10 +559,9 @@ class Escena(Node):
         marcas = self.marcas_activas(ahora).values() if pose is not None else ()
         origen = xyz(pose.translation) if pose is not None else np.zeros(3)
         rotacion = rotar(np.eye(3), pose.rotation) if pose is not None else np.eye(3)
-        ocluir = self.get_parameter('ocultar_oclusiones').value
         imagen = vista.componer(self.fondo_pov, origen, rotacion, marcas, opacidad / 100,
-                                self.get_parameter('mostrar_marco').value,
-                                self.profundidad_pov if ocluir else None)
+                                self._mostrar_marco,
+                                self.profundidad_pov if self._ocultar_oclusiones else None)
         self.pov.publish(imagen_rgb(vista.plano, imagen, Header(
             stamp=ahora.to_msg(), frame_id=OPTICAL_REAL)))
 

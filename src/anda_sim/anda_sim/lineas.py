@@ -20,11 +20,12 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from .ajustes import ANCLAJE, LINEAS, MODOS, PERCEPCION, PERCEPTORES, RUMBOS, declarar, leer
 from .anclaje import Anclaje
+from .basico_v1 import MotorBasicoV1
 from .corredor import CELDA, FILAS, Estilo, trazar
 from .ejecucion import ejecutar
 from .geometria import (
-    COLOR_MARCA, DESCONOCIDO, ELEVACION_RVIZ, MARCAS, METRICAS_LINEAS, NUBE, NUBE_IDEAL,
-    ODOM, PREDICCION,
+    CLOUD_DTYPE, COLOR_MARCA, DESCONOCIDO, ELEVACION_RVIZ, IDEAL_DTYPE, MARCAS,
+    METRICAS_LINEAS, NUBE, NUBE_IDEAL, ODOM, PREDICCION,
     POSE_CAPTURA, PREDICCION_DTYPE, PREDICCION_FIELDS, REINICIO_SEGUIMIENTO, SUELO, rotar, xyz,
 )
 from .memoria import MemoriaEspacial6DoF, trazar_sin_memoria_2c
@@ -50,6 +51,8 @@ class Lineas(Node):
         for ajustes in (ANCLAJE, LINEAS, PERCEPCION):
             declarar(self, ajustes)
         self.add_on_set_parameters_callback(self.validar)
+        if hasattr(self, 'add_post_set_parameters_callback'):
+            self.add_post_set_parameters_callback(lambda _: setattr(self, '_params_sucios', True))
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
         self.nubes_pendientes = deque(maxlen=16)
@@ -60,12 +63,15 @@ class Lineas(Node):
         self.ultima_publicacion = None
         self.anclaje = None
         self.memoria_espacial = MemoriaEspacial6DoF()
+        self.motor_v1 = MotorBasicoV1()
         self.id_base = 0
         self.camara = None
         self.estado = 'esperando'
         self.ultimo_estado = None
         self.caducadas = self.sin_tf = 0
         self.config = None
+        self._params_sucios = True
+        self.anclaje_ajuste = {}
         self.sincronizar()
         self.create_subscription(TransformStamped, POSE_CAPTURA, self.recibir_pose, 16)
         self.create_subscription(PointCloud2, NUBE, self.recibir, qos_profile_sensor_data)
@@ -84,10 +90,15 @@ class Lineas(Node):
                      and (p.name != 'fuente_rumbo' or p.value in RUMBOS)
                      and (p.name != 'color' or fullmatch(r'#[0-9a-fA-F]{6}', p.value))
                      for p in parametros)
+        if valido and not hasattr(self, 'add_post_set_parameters_callback'):
+            self._params_sucios = True
         return SetParametersResult(successful=valido,
                                    reason='' if valido else 'Modo, perceptor, fuente o color inválido.')
 
     def sincronizar(self):
+        if not self._params_sucios:
+            return
+        self._params_sucios = False
         linea = leer(self, LINEAS)
         estilo = Estilo(linea['grosor_cm'] / 100, linea['longitud_m'], linea['separacion_m'],
                         int(linea['cantidad']))
@@ -100,9 +111,11 @@ class Lineas(Node):
         self.fuente_rumbo, self.exigir_cesped = rumbo, exigir_cesped
         self.modo, self.perceptor, self.memoria_6dof = modo, perceptor, bool(memoria_6dof)
         self.estilo, self.filtro = estilo, filtro
+        self.motor_v1.set_estilo(estilo)
         self.color = tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
         self.vigencia_ns = int(linea['caducidad_ms'] * 1e6)
         self.percepcion = leer(self, PERCEPCION)
+        self.anclaje_ajuste = leer(self, ANCLAJE)
         config = (modo, perceptor, self.memoria_6dof, estilo, filtro, rumbo, exigir_cesped,
                   self.percepcion)
         if config != self.config:
@@ -110,11 +123,16 @@ class Lineas(Node):
             self.invalidar('esperando')
 
     def invalidar(self, estado):
+        siguiente = self.id_base + FILAS + 1
         if self.anclaje is not None:
-            self.id_base = max(self.id_base + FILAS + 1, self.anclaje.siguiente_id)
+            siguiente = max(siguiente, self.anclaje.siguiente_id)
+        if hasattr(self, 'motor_v1'):
+            siguiente = max(siguiente, self.motor_v1.anclaje.siguiente_id)
+        self.id_base = siguiente
         self.anclaje = Anclaje(self.estilo)
         self.anclaje.siguiente_id = self.id_base
         self.memoria_espacial.reset()
+        self.motor_v1.reset(self.id_base)
         self.extremos_dinamicos = []
         self.sello = None
         self.superficie = None
@@ -231,15 +249,58 @@ class Lineas(Node):
             self.invalidar('campos_incompletos')
             return {}
         campos = requeridos | ({'rgb', 'pixel'} & disponibles)
-        datos = read_points(nube, field_names=list(campos)).ravel()
-        puntos = np.column_stack([datos[eje] for eje in ('x', 'y', 'z')])
+        datos = None
+        if not nube.is_bigendian and nube.height == 1:
+            nombres = [f.name for f in nube.fields]
+            if not ideal and nube.point_step == CLOUD_DTYPE.itemsize and nombres == list(CLOUD_DTYPE.names):
+                datos = np.frombuffer(nube.data, dtype=CLOUD_DTYPE, count=nube.width)
+            elif ideal and nube.point_step == IDEAL_DTYPE.itemsize and nombres == list(IDEAL_DTYPE.names):
+                datos = np.frombuffer(nube.data, dtype=IDEAL_DTYPE, count=nube.width)
+        if datos is None:
+            datos = read_points(nube, field_names=list(campos)).ravel()
+        puntos = np.column_stack((datos['x'], datos['y'], datos['z']))
         validos = np.isfinite(puntos).all(axis=1) & (puntos[:, 2] > 0)
         validos &= (abs(puntos) <= 12.0).all(axis=1)
         origen = xyz(tf.translation)
         rotacion = rotar(np.eye(3), tf.rotation)
         puntos_cam = puntos[validos]
-        mundo = np.einsum('ij,jk->ik', puntos_cam, rotacion) + origen
+        mundo = puntos_cam.astype(np.float64) @ rotacion + origen
         frente = rotacion[2]
+        captura = sello.nanoseconds / 1e9
+
+        if not ideal and self.perceptor == 'basico_v1':
+            rgb = None
+            if 'rgb' in campos and (self.filtro or self.exigir_cesped):
+                empaquetado = datos['rgb'][validos].view(np.uint32)
+                rgb = np.column_stack([(empaquetado >> bits) & 255 for bits in (16, 8, 0)])
+            presentacion = self.get_clock().now().nanoseconds / 1e9
+            clases, plano, detalle = self.motor_v1.procesar(
+                mundo, rgb, origen, frente, captura,
+                self.percepcion['tolerancia_cm'] / 100,
+                self.percepcion['pendiente_deg'],
+                self.percepcion['altura_suelo_m'],
+                self.filtro, self.exigir_cesped, self.anclaje_ajuste,
+                modo=self.modo, fuente_rumbo=self.fuente_rumbo,
+                usar_memoria=self.memoria_6dof, presentacion_s=presentacion,
+            )
+            if 'pixel' in campos and self.prediccion.get_subscription_count() > 0:
+                salida = np.empty(len(clases), dtype=PREDICCION_DTYPE)
+                salida['pixel'], salida['label'] = datos['pixel'][validos], clases
+                self.prediccion.publish(create_cloud(nube.header, PREDICCION_FIELDS, salida))
+            valido = detalle.pop('valido', False)
+            gracia = detalle.pop('gracia', False)
+            self.superficie = plano
+            if not valido:
+                if gracia:
+                    self.estado = 'evaluada'
+                    self.sello = sello
+                    return detalle
+                self.invalidar('sin_puntos' if not len(clases) else 'sin_suelo')
+                return detalle
+            self.estado = 'evaluada'
+            self.sello = sello
+            return detalle
+
         plano = None
         diag = None
         if ideal:
@@ -266,7 +327,7 @@ class Lineas(Node):
                     self.percepcion['altura_suelo_m'], self.exigir_cesped,
                 )
             self.superficie = plano
-        if 'pixel' in campos:
+        if 'pixel' in campos and self.prediccion.get_subscription_count() > 0:
             salida = np.empty(len(clases), dtype=PREDICCION_DTYPE)
             salida['pixel'], salida['label'] = datos['pixel'][validos], clases
             self.prediccion.publish(create_cloud(nube.header, PREDICCION_FIELDS, salida))
@@ -278,7 +339,6 @@ class Lineas(Node):
             self.invalidar('sin_puntos' if not len(clases) else 'sin_suelo')
             return detalle
 
-        captura = sello.nanoseconds / 1e9
         trazador = None
         if not ideal and self.perceptor == 'fase2c':
             horizonte = diag['horizonte_seguro']
@@ -303,7 +363,7 @@ class Lineas(Node):
         detalle['rumbo'] = fuente
         if self.modo == 'anclado':
             presentacion = self.get_clock().now().nanoseconds / 1e9
-            self.anclaje.actualizar(mundo, clases, origen, frente, captura, leer(self, ANCLAJE),
+            self.anclaje.actualizar(mundo, clases, origen, frente, captura, self.anclaje_ajuste,
                                     plano, presentacion, trazador=trazador)
         else:
             funcion = trazar if trazador is None else trazador
@@ -323,7 +383,9 @@ class Lineas(Node):
         restantes = self.vigencia_ns - (ahora - self.sello).nanoseconds if self.sello else 0
         marcas = ()
         if restantes > 0:
-            if self.modo == 'dinamico':
+            if self.camara != 'ideal' and self.perceptor == 'basico_v1':
+                marcas = self.motor_v1.visibles(ahora.nanoseconds / 1e9, self.modo)
+            elif self.modo == 'dinamico':
                 marcas = ((i, par, 1.0) for i, par in self.extremos_dinamicos)
             else:
                 marcas = self.anclaje.visibles(ahora.nanoseconds / 1e9)

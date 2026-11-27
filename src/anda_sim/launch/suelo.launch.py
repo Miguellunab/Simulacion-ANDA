@@ -42,7 +42,8 @@ def aislar_sesion(contexto, reservas):
 
 
 def generate_launch_description():
-    config = Path(get_package_share_directory('anda_sim')) / 'config' / 'suelo.rviz'
+    paquete = Path(get_package_share_directory('anda_sim'))
+    config = paquete / 'config' / 'suelo.rviz'
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('qt', default_value=LaunchConfiguration('rviz')),
@@ -54,6 +55,11 @@ def generate_launch_description():
                               choices=list(PERCEPTORES)),
         DeclareLaunchArgument('dominio_ros', default_value='auto'),
         OpaqueFunction(function=aislar_sesion, args=[[]]),
+        LogInfo(msg=[
+            'ANDA usando paquete=', str(paquete),
+            ' perceptor=', LaunchConfiguration('perceptor'),
+            ' modo=', LaunchConfiguration('modo'),
+        ]),
         Node(package='anda_sim', executable='escena', output='screen',
              parameters=[{'escenario': LaunchConfiguration('escenario'),
                           'camara': LaunchConfiguration('camara')}]),

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+WS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+run_ros() {
+    if [[ ${CONTAINER_ID:-} == ros-jazzy ]]; then
+        ANDA_WS="$WS" bash -c '
+            source /opt/ros/jazzy/setup.bash
+            if [[ -f "$ANDA_WS/install/setup.bash" ]]; then
+                source "$ANDA_WS/install/setup.bash"
+            fi
+            cd "$ANDA_WS"
+            exec "$@"
+        ' bash "$@"
+    else
+        ANDA_WS="$WS" exec "$HOME/.local/bin/distrobox" enter ros-jazzy -- bash -c '
+            source /opt/ros/jazzy/setup.bash
+            if [[ -f "$ANDA_WS/install/setup.bash" ]]; then
+                source "$ANDA_WS/install/setup.bash"
+            fi
+            cd "$ANDA_WS"
+            exec "$@"
+        ' bash "$@"
+    fi
+}
+
+uso() {
+    cat <<EOF
+Uso: ./anda <comando> [argumentos...]
+
+Comandos disponibles (worktree: $WS):
+  compilar                Compila anda_sim en esta rama (antigravity/anda-fase-2d).
+  ejecutar [args...]      Lanza ANDA en modo Básico V1 (por defecto, con Qt y RViz).
+  avanzado [args...]      Lanza ANDA en modo Avanzado Fase 2C (perceptor:=fase2c).
+  codex [args...]         Lanza ANDA en modo Codex Fase 2B (perceptor:=codex).
+  probar                  Ejecuta las pruebas unitarias e integración (pytest).
+  comparar [args...]      Compara estabilidad y rendimiento (basico_v1 vs fase2c vs codex).
+  ruta                    Muestra qué compilación de anda_sim está activa.
+EOF
+}
+
+cmd="${1:-ejecutar}"
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+
+case "$cmd" in
+    compilar)
+        run_ros colcon build --symlink-install --packages-select anda_sim "$@"
+        ;;
+    ejecutar)
+        run_ros ros2 launch anda_sim suelo.launch.py perceptor:=basico_v1 "$@"
+        ;;
+    avanzado)
+        run_ros ros2 launch anda_sim suelo.launch.py perceptor:=fase2c "$@"
+        ;;
+    codex)
+        run_ros ros2 launch anda_sim suelo.launch.py perceptor:=codex "$@"
+        ;;
+    probar)
+        run_ros pytest -v -p no:cacheprovider src/anda_sim/test/test_*.py "$@"
+        ;;
+    comparar)
+        run_ros python3 src/anda_sim/test/evaluar_estabilidad_2d.py "$@"
+        ;;
+    ruta)
+        run_ros ros2 pkg prefix anda_sim
+        ;;
+    -h|--help|help)
+        uso
+        ;;
+    *)
+        echo "Comando desconocido: $cmd" >&2
+        uso >&2
+        exit 1
+        ;;
+esac

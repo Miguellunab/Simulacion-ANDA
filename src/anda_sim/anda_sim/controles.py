@@ -47,6 +47,16 @@ class Controles(QWidget):
         self.setWindowTitle('ANDA · Movimiento')
         self.resize(675, 485)
         panel = QVBoxLayout(self)
+        cabecera_modo = QHBoxLayout()
+        cabecera_modo.addWidget(QLabel('Modo de asistencia:'))
+        self.perceptor = QComboBox()
+        self.perceptor.addItem('Básico V1 · Estable (interiores)', 'basico_v1')
+        self.perceptor.addItem('Avanzado · Fase 2C (híbrido + 6DoF)', 'fase2c')
+        self.perceptor.addItem('Investigación · Codex Fase 2B', 'codex')
+        self.perceptor.setCurrentIndex(
+            max(0, self.perceptor.findData(nodo.get_parameter('perceptor').value)))
+        cabecera_modo.addWidget(self.perceptor, 1)
+        panel.addLayout(cabecera_modo)
         instrucciones = QLabel('Con este panel activo, usa WASD para caminar.')
         panel.addWidget(instrucciones)
         pestanas = QTabWidget()
@@ -93,18 +103,13 @@ class Controles(QWidget):
         self.camara.addItem('Ideal · Etiquetas de referencia', 'ideal')
         self.camara.setCurrentIndex(self.camara.findData(nodo.get_parameter('camara').value))
         formularios['Cámara'].insertRow(0, 'Cámara', self.camara)
-        self.perceptor = QComboBox()
-        self.perceptor.addItem('Fase 2C · Híbrido + memoria 6DoF', 'fase2c')
-        self.perceptor.addItem('Codex · Fase 2B', 'codex')
-        self.perceptor.setCurrentIndex(
-            max(0, self.perceptor.findData(nodo.get_parameter('perceptor').value)))
-        formularios['Cámara'].insertRow(1, 'Algoritmo', self.perceptor)
-        self.memoria_6dof = QCheckBox('Memoria espacial 6DoF')
+        self.memoria_6dof = QCheckBox('Memoria espacial 6DoF (estabilidad)')
         self.memoria_6dof.setChecked(True)
-        self.memoria_6dof.setEnabled(self.perceptor.currentData() == 'fase2c')
+        self.memoria_6dof.setEnabled(self.perceptor.currentData() in ('basico_v1', 'fase2c'))
         self.perceptor.currentIndexChanged.connect(
-            lambda: self.memoria_6dof.setEnabled(self.perceptor.currentData() == 'fase2c'))
-        formularios['Cámara'].insertRow(2, self.memoria_6dof)
+            lambda: self.memoria_6dof.setEnabled(
+                self.perceptor.currentData() in ('basico_v1', 'fase2c')))
+        formularios['Cámara'].insertRow(1, self.memoria_6dof)
         self.filtro_verde = QCheckBox('Excluir superficies con predominio de verde')
         self.filtro_verde.setChecked(True)
         formularios['Cámara'].addRow(self.filtro_verde)
@@ -240,6 +245,10 @@ class Controles(QWidget):
             datos['ultima_latencia_ms'] = datos['latencia_ms']
         elif tema == METRICAS_LINEAS:
             datos['ultima_latencia_ms'] = self.metricas.get(tema, {}).get('ultima_latencia_ms')
+        if 'procesamiento_ms' in datos:
+            datos['ultimo_proceso_ms'] = datos['procesamiento_ms']
+        elif tema == METRICAS_LINEAS:
+            datos['ultimo_proceso_ms'] = self.metricas.get(tema, {}).get('ultimo_proceso_ms')
         self.metricas[tema] = datos
 
     def mostrar_metricas(self):
@@ -256,13 +265,23 @@ class Controles(QWidget):
 
         seguimiento = 'Activo' if sensor.get('seguimiento') else 'Interrumpido'
         mem_txt = 'sí' if lineas.get('memoria_6dof') else 'no'
+        etiquetas_modo = {
+            'basico_v1': 'Básico V1',
+            'fase2c': 'Avanzado 2C',
+            'codex': 'Codex 2B',
+        }
+        modo_txt = etiquetas_modo.get(lineas.get('perceptor'), str(lineas.get('perceptor', '—')))
+        if 'procesamiento_ms' in lineas:
+            lineas['ultimo_proceso_ms'] = lineas['procesamiento_ms']
         self.lecturas.setText('\n'.join((
             f'Seguimiento: {seguimiento}   ·   Marcas: {lineas.get("marcas", "—")}',
-            f'Percepción: {lineas.get("perceptor", "—")} (mem 6DoF: {mem_txt})   ·   '
+            f'Asistencia: {modo_txt} (mem 6DoF: {mem_txt})   ·   '
             f'Estado: {lineas.get("estado", "—").replace("_", " ")}',
             'Precisión / recuperación de suelo: '
             f'{valor(suelo, "precision", "%", 100)} / {valor(suelo, "recall_total", "%", 100)}',
-            f'Latencia de la última captura: {valor(lineas, "ultima_latencia_ms", "ms")}',
+            f'Proceso / latencia última captura: '
+            f'{valor(lineas, "ultimo_proceso_ms", "ms")} / '
+            f'{valor(lineas, "ultima_latencia_ms", "ms")}',
             f'Error de posición / orientación: {valor(sensor, "error_posicion_cm", "cm")} / '
             f'{valor(sensor, "error_orientacion_deg", "°")}',
             f'Error de registro de marcas: {valor(sensor, "error_registro_cm", "cm")}',
