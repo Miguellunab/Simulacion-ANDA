@@ -30,6 +30,10 @@ class Caja:
     maximo: tuple
     clase: int
     color: tuple
+    pendiente: float = 0.0
+
+    def altura(self, x):
+        return self.maximo[2] + self.pendiente * (x - self.maximo[0])
 
 
 def caja(x0, y0, x1, y1, bajo, alto, color, clase=OBSTACULO):
@@ -97,7 +101,30 @@ ESTRES = (
     caja(2.30, -0.90, 2.55, 0.90, 0, 0.065, PORCELANA),
     caja(3.25, 0.30, 4.75, 2.45, 0, 0.43, PORCELANA),
 )
-CAJAS = {'interior': INTERIOR, 'exterior': EXTERIOR, 'estres': ESTRES}
+LABORATORIO = (
+    *INTERIOR[:3],
+    caja(2.55, -4.8, 2.82, -0.43, 0, 2.2, PARED_INTERIOR, PARED),
+    caja(2.55, 0.43, 2.82, 4.66, 0, 2.2, PARED_INTERIOR, PARED),
+    Caja((3.12, -0.81, ALTURA_SUELO - 0.035), (5.12, 0.81, ALTURA_SUELO + 0.22),
+         SUELO, PORCELANA, 0.11),
+    caja(5.12, -0.81, 7.10, 0.81, -0.02, 0.22, PORCELANA, SUELO),
+    caja(1.76, 1.00, 3.10, 2.08, 0.70, 0.77, PORCELANA),
+    *(caja(x, y, x + 0.07, y + 0.07, 0.0, 0.70, SALVIA)
+      for x in (1.78, 3.00) for y in (1.01, 2.00)),
+    caja(1.92, -0.97, 2.04, -0.84, 0, 0.072, PORCELANA),
+)
+CAJAS = {'interior': INTERIOR, 'exterior': EXTERIOR, 'estres': ESTRES,
+         'laboratorio': LABORATORIO}
+
+
+def altura_terreno(xy, cajas):
+    xy = np.asarray(xy)
+    altura = np.full(xy.shape[:-1], ALTURA_SUELO)
+    for caja in cajas[1:]:
+        if caja.clase == SUELO:
+            dentro = ((xy >= caja.minimo[:2]) & (xy <= caja.maximo[:2])).all(axis=-1)
+            altura = np.where(dentro, caja.altura(xy[..., 0]), altura)
+    return altura
 
 
 def distancia_al_tramo(puntos, a, b):

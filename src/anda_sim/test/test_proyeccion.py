@@ -30,3 +30,17 @@ def test_marco_cian_opaco_sobre_fondos_claros_y_oscuros():
     np.testing.assert_array_equal(imagen[~vista.marco], fondo[~vista.marco])
     np.testing.assert_array_equal(
         vista.componer(fondo, np.zeros(3), np.eye(3), [], 1.0, False), fondo)
+
+
+def test_oclusiones_por_profundidad_conservan_la_opcion_de_diagnostico():
+    vista = VistaGafas(96.0, 52.0)
+    fondo = np.full((len(vista.rayos), 3), 100, dtype=np.uint8)
+    pixel = vista.plano.alto // 2 * vista.plano.ancho + vista.plano.ancho // 2
+    x, y, z = vista.rayos[pixel] * 2.0
+    marca = (np.array([[x, y - 0.008, z], [x, y + 0.008, z]]), 1.0, 0.006, (255, 0, 0))
+    profundidad = np.full(len(fondo), 3.0)
+    profundidad[pixel] = 1.0
+    ocultada = vista.componer(fondo, np.zeros(3), np.eye(3), [marca], 1, False, profundidad)
+    np.testing.assert_array_equal(ocultada[pixel], fondo[pixel])
+    diagnostico = vista.componer(fondo, np.zeros(3), np.eye(3), [marca], 1, False)
+    np.testing.assert_array_equal(diagnostico[pixel], [255, 0, 0])

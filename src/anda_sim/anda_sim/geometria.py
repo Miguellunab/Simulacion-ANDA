@@ -4,6 +4,7 @@ import numpy as np
 from sensor_msgs.msg import PointField
 
 
+DESCONOCIDO = 0
 SUELO = 1
 CESPED = 2
 PARED = 3
@@ -13,12 +14,12 @@ ODOM = 'odom'
 OPTICAL = 'glasses_optical'
 MUNDO_REAL = 'anda_mundo_real'
 OPTICAL_REAL = 'glasses_optical_real'
-RUMBO = 'anda_rumbo'
 MARCAS = '/anda/lineas'
 COLOR_MARCA = (234, 40, 49)
 ELEVACION_RVIZ = 0.012
 REINICIO_SEGUIMIENTO = '/anda/reinicio_seguimiento'
 NUBE = '/anda/sensor/nube'
+POSE_CAPTURA = '/anda/sensor/pose_captura'
 NUBE_IDEAL = '/anda/sim/ideal/nube'
 ETIQUETAS = '/anda/sim/referencia/etiquetas'
 PREDICCION = '/anda/percepcion/prediccion'

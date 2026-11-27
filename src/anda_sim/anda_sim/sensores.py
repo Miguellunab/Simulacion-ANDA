@@ -12,8 +12,8 @@ class Sensores:
         self.historial = deque()
         self.cola = deque()
 
-    def guardar_pose(self, instante, estado, base):
-        self.historial.append((instante, np.array(estado), np.array(base)))
+    def guardar_pose(self, instante, estado):
+        self.historial.append((instante, np.array(estado)))
         while len(self.historial) > 2 and instante - self.historial[1][0] > 1.0:
             self.historial.popleft()
 
@@ -32,22 +32,17 @@ class Sensores:
             if muestra[0] >= objetivo:
                 break
             anterior = muestra
-        t0, pose0, base0 = anterior
-        t1, pose1, base1 = siguiente
+        t0, pose0 = anterior
+        t1, pose1 = siguiente
         alfa = np.clip((objetivo - t0) / (t1 - t0), 0, 1) if t1 > t0 else 0
-        delta_pose = pose1 - pose0
-        delta_base = base1 - base0
-        for delta in (delta_pose, delta_base):
-            delta[3:] = (delta[3:] + 180) % 360 - 180
-        pose = pose0 + alfa * delta_pose
-        base = base0 + alfa * delta_base
-        deriva = (instante - self.inicio) * ajustes['deriva_cm_s'] / 100
-        for estado in (pose, base):
-            estado[0] += deriva
-            estado[3] += ajustes['error_pitch_deg']
-            estado[4] += ajustes['error_yaw_deg']
+        delta = pose1 - pose0
+        delta[3:] = (delta[3:] + 180) % 360 - 180
+        pose = pose0 + alfa * delta
+        pose[0] += (instante - self.inicio) * ajustes['deriva_cm_s'] / 100
+        pose[3] += ajustes['error_pitch_deg']
+        pose[4] += ajustes['error_yaw_deg']
         pose[5] += ajustes['error_roll_deg']
-        return pose, base
+        return pose
 
     def degradar(self, puntos, ajustes):
         conservar = np.ones(len(puntos), dtype=bool)

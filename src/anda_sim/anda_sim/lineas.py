@@ -1,12 +1,11 @@
 """Consume observaciones sincronizadas y publica las marcas del corredor."""
 
 from collections import deque
-from itertools import islice
 from re import fullmatch
 from time import perf_counter
 
 from builtin_interfaces.msg import Time as Sello
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Point, TransformStamped
 import numpy as np
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.duration import Duration
@@ -19,16 +18,18 @@ from std_msgs.msg import Header, String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
-from .ajustes import ANCLAJE, LINEAS, MODOS, PERCEPCION, declarar, leer
+from .ajustes import ANCLAJE, LINEAS, MODOS, PERCEPCION, RUMBOS, declarar, leer
 from .anclaje import Anclaje
-from .corredor import Estilo, trazar
+from .corredor import CELDA, FILAS, Estilo, trazar
 from .ejecucion import ejecutar
 from .geometria import (
-    COLOR_MARCA, ELEVACION_RVIZ, MARCAS, METRICAS_LINEAS, NUBE, NUBE_IDEAL, ODOM, PREDICCION,
-    PREDICCION_DTYPE, PREDICCION_FIELDS, REINICIO_SEGUIMIENTO, RUMBO, SUELO, rotar, xyz,
+    COLOR_MARCA, DESCONOCIDO, ELEVACION_RVIZ, MARCAS, METRICAS_LINEAS, NUBE, NUBE_IDEAL,
+    ODOM, PREDICCION,
+    POSE_CAPTURA, PREDICCION_DTYPE, PREDICCION_FIELDS, REINICIO_SEGUIMIENTO, SUELO, rotar, xyz,
 )
 from .percepcion import segmentar
-from .telemetria import publicar_json
+from .rumbo import RumboEstimado
+from .telemetria import publicar_json, sello_ns
 
 
 ESPERA_TF_NS = 150_000_000
@@ -40,14 +41,19 @@ class Lineas(Node):
         self.declare_parameter('modo', MODOS[0])
         self.declare_parameter('color', '#%02x%02x%02x' % COLOR_MARCA)
         self.declare_parameter('filtro_verde', True)
+        self.declare_parameter('exigir_cesped', False)
+        self.declare_parameter('fuente_rumbo', RUMBOS[0])
         for ajustes in (ANCLAJE, LINEAS, PERCEPCION):
             declarar(self, ajustes)
         self.add_on_set_parameters_callback(self.validar)
         self.tf = Buffer(node=self)
         self.listener = TransformListener(self.tf, self)
         self.nubes_pendientes = deque(maxlen=16)
+        self.poses_captura = {}
+        self.marcos_directos = set()
         self.corte = self.procesada = None
         self.ids_publicados = set()
+        self.ultima_publicacion = None
         self.anclaje = None
         self.id_base = 0
         self.camara = None
@@ -56,6 +62,7 @@ class Lineas(Node):
         self.caducadas = self.sin_tf = 0
         self.config = None
         self.sincronizar()
+        self.create_subscription(TransformStamped, POSE_CAPTURA, self.recibir_pose, 16)
         self.create_subscription(PointCloud2, NUBE, self.recibir, qos_profile_sensor_data)
         self.create_subscription(PointCloud2, NUBE_IDEAL,
                                  lambda nube: self.recibir(nube, True), qos_profile_sensor_data)
@@ -68,42 +75,60 @@ class Lineas(Node):
 
     def validar(self, parametros):
         valido = all((p.name != 'modo' or p.value in MODOS)
+                     and (p.name != 'fuente_rumbo' or p.value in RUMBOS)
                      and (p.name != 'color' or fullmatch(r'#[0-9a-fA-F]{6}', p.value))
                      for p in parametros)
         return SetParametersResult(successful=valido,
-                                   reason='' if valido else 'Modo o color inválido (#RRGGBB).')
+                                   reason='' if valido else 'Modo, fuente de rumbo o color inválido (#RRGGBB).')
 
     def sincronizar(self):
         linea = leer(self, LINEAS)
         estilo = Estilo(linea['grosor_cm'] / 100, linea['longitud_m'], linea['separacion_m'],
                         int(linea['cantidad']))
-        modo, color, filtro = (p.value for p in self.get_parameters(['modo', 'color', 'filtro_verde']))
+        modo, color, filtro, rumbo, exigir_cesped = (p.value for p in self.get_parameters(
+            ['modo', 'color', 'filtro_verde', 'fuente_rumbo', 'exigir_cesped']))
+        self.fuente_rumbo, self.exigir_cesped = rumbo, exigir_cesped
         self.modo, self.estilo, self.filtro = modo, estilo, filtro
         self.color = tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
         self.vigencia_ns = int(linea['caducidad_ms'] * 1e6)
         self.percepcion = leer(self, PERCEPCION)
-        config = (modo, estilo, filtro, self.percepcion)
+        config = (modo, estilo, filtro, rumbo, exigir_cesped, self.percepcion)
         if config != self.config:
             self.config = config
             self.invalidar('esperando')
 
     def invalidar(self, estado):
         if self.anclaje is not None:
-            self.id_base = max(self.id_base + self.estilo.cantidad + 1, self.anclaje.siguiente_id)
+            self.id_base = max(self.id_base + FILAS + 1, self.anclaje.siguiente_id)
         self.anclaje = Anclaje(self.estilo)
         self.anclaje.siguiente_id = self.id_base
         self.extremos_dinamicos = []
         self.sello = None
+        self.superficie = None
+        self.rumbo_estimado = RumboEstimado()
         self.estado = estado
 
     def reiniciar(self, mensaje):
         corte = Time.from_msg(mensaje, clock_type=self.get_clock().clock_type)
+        if self.corte is not None and corte <= self.corte:
+            return
         self.corte = corte
+        self.poses_captura = {clave: pose for clave, pose in self.poses_captura.items()
+                              if clave[0] >= corte.nanoseconds}
         self.nubes_pendientes = deque(
             (pendiente for pendiente in self.nubes_pendientes if pendiente[0] >= corte), maxlen=16)
         if self.procesada is None or self.procesada < corte:
             self.invalidar('reinicio')
             self.publicar(corte)
+
+    def recibir_pose(self, pose):
+        stamp = sello_ns(pose.header.stamp)
+        if pose.header.frame_id != ODOM or (self.corte is not None and stamp < self.corte.nanoseconds):
+            return
+        self.marcos_directos.add(pose.child_frame_id)
+        self.poses_captura[stamp, pose.child_frame_id] = pose.transform
+        if len(self.poses_captura) > 48:
+            self.poses_captura.pop(next(iter(self.poses_captura)))
 
     def recibir(self, nube, ideal=False):
         sello = Time.from_msg(nube.header.stamp, clock_type=self.get_clock().clock_type)
@@ -126,8 +151,15 @@ class Lineas(Node):
                 self.caducadas += 1
                 descarte = 'captura_caducada'
                 continue
+            marco = nube.header.frame_id
+            tf = self.poses_captura.get((sello.nanoseconds, marco))
+            fuente = 'captura'
             try:
-                tf = self.tf.lookup_transform(ODOM, nube.header.frame_id, sello).transform
+                if tf is None:
+                    if marco in self.marcos_directos and self.count_publishers(POSE_CAPTURA):
+                        raise TransformException('Esperando la pose de esta captura')
+                    tf = self.tf.lookup_transform(ODOM, marco, sello).transform
+                    fuente = 'tf'
             except TransformException:
                 if (ahora - recibida).nanoseconds < ESPERA_TF_NS:
                     pendientes.append(pendiente)
@@ -136,6 +168,7 @@ class Lineas(Node):
                     descarte = 'sin_tf'
             else:
                 self.procesada = sello
+                self.fuente_pose = fuente
                 return sello, nube, ideal, tf, recibida
         if descarte is not None and self.sello is None:
             self.estado = descarte
@@ -159,7 +192,8 @@ class Lineas(Node):
             detalle = self.evaluar(nube, sello, tf, ideal)
             detalle.update(captura_ns=sello.nanoseconds,
                            recepcion_ms=(recibida - sello).nanoseconds / 1e6,
-                           procesamiento_ms=(perf_counter() - inicio) * 1000)
+                           procesamiento_ms=(perf_counter() - inicio) * 1000,
+                           fuente_pose=self.fuente_pose)
 
         ahora = self.get_clock().now()
         if captura is not None:
@@ -177,7 +211,7 @@ class Lineas(Node):
         requeridos = {'x', 'y', 'z'}
         if ideal:
             requeridos.add('label')
-        elif self.filtro:
+        elif self.filtro or self.exigir_cesped:
             requeridos.add('rgb')
         if not requeridos <= disponibles:
             self.invalidar('campos_incompletos')
@@ -186,66 +220,88 @@ class Lineas(Node):
         datos = read_points(nube, field_names=list(campos)).ravel()
         puntos = np.column_stack([datos[eje] for eje in ('x', 'y', 'z')])
         validos = np.isfinite(puntos).all(axis=1) & (puntos[:, 2] > 0)
+        validos &= (abs(puntos) <= 12.0).all(axis=1)
         origen = xyz(tf.translation)
-        mundo = rotar(puntos[validos], tf.rotation) + origen
-        frente = rotar(np.array([0.0, 0.0, 1.0]), tf.rotation)
+        rotacion = rotar(np.eye(3), tf.rotation)
+        mundo = np.einsum('ij,jk->ik', puntos[validos], rotacion) + origen
+        frente = rotacion[2]
         plano = None
         if ideal:
             clases = datos['label'][validos]
         else:
             rgb = None
-            if 'rgb' in campos and self.filtro:
+            if 'rgb' in campos and (self.filtro or self.exigir_cesped):
                 empaquetado = datos['rgb'][validos].view(np.uint32)
                 rgb = np.column_stack([(empaquetado >> bits) & 255 for bits in (16, 8, 0)])
+            previa = self.superficie
+            if self.sello is None or (sello - self.sello).nanoseconds > 400_000_000:
+                previa = None
             clases, plano = segmentar(mundo, rgb, origen, self.percepcion['tolerancia_cm'] / 100,
-                                      self.percepcion['pendiente_deg'], self.filtro)
+                                      self.percepcion['pendiente_deg'], self.filtro, previa,
+                                      self.percepcion['altura_suelo_m'], self.exigir_cesped)
+            self.superficie = plano
         if 'pixel' in campos:
             salida = np.empty(len(clases), dtype=PREDICCION_DTYPE)
             salida['pixel'], salida['label'] = datos['pixel'][validos], clases
             self.prediccion.publish(create_cloud(nube.header, PREDICCION_FIELDS, salida))
 
-        detalle = dict(puntos=len(clases), puntos_suelo=int(np.count_nonzero(clases == SUELO)))
+        detalle = dict(puntos=len(clases), puntos_suelo=int(np.count_nonzero(clases == SUELO)),
+                       puntos_desconocidos=int(np.count_nonzero(clases == DESCONOCIDO)),
+                       tramos_suelo=len(plano.tramos) if plano is not None else 0)
         if not detalle['puntos_suelo']:
             self.invalidar('sin_puntos' if not len(clases) else 'sin_suelo')
             return detalle
+        captura = sello.nanoseconds / 1e9
+        fuente = 'mirada'
+        usa_estimado = self.fuente_rumbo == 'estimado' or (
+            self.fuente_rumbo == 'auto' and self.modo == 'anclado')
+        if usa_estimado:
+            frente, fuente = self.rumbo_estimado.actualizar(
+                origen, frente, captura, self.anclaje.ruta)
+        detalle['rumbo'] = fuente
         if self.modo == 'anclado':
-            try:
-                intencion = self.tf.lookup_transform(ODOM, RUMBO, sello).transform
-            except TransformException:
-                pass  # Un adaptador real solo necesita publicar la pose óptica.
-            else:
-                origen = xyz(intencion.translation)
-                frente = rotar(np.array([1.0, 0.0, 0.0]), intencion.rotation)
-            self.anclaje.actualizar(mundo, clases, origen, frente, sello.nanoseconds / 1e9,
-                                   leer(self, ANCLAJE), plano)
+            presentacion = self.get_clock().now().nanoseconds / 1e9
+            self.anclaje.actualizar(mundo, clases, origen, frente, captura, leer(self, ANCLAJE),
+                                   plano, presentacion)
         else:
-            self.extremos_dinamicos = trazar(mundo, clases, origen, frente, self.estilo, plano)
+            extremos = trazar(mundo, clases, origen, frente, self.estilo, plano)
+            self.extremos_dinamicos = []
+            if extremos:
+                direccion = frente[:2] / np.linalg.norm(frente[:2])
+                for a, b in zip(extremos[::2], extremos[1::2]):
+                    distancia = (np.asarray(a[:2]) - origen[:2]) @ direccion
+                    fila = round((distancia + CELDA / 2) / self.estilo.separacion)
+                    self.extremos_dinamicos.append((self.id_base + fila, (a, b)))
         self.estado = 'evaluada'
         self.sello = sello
         return detalle
 
     def publicar(self, ahora):
         restantes = self.vigencia_ns - (ahora - self.sello).nanoseconds if self.sello else 0
-        marcadores = []
-        activos = set()
+        marcas = ()
         if restantes > 0:
             if self.modo == 'dinamico':
-                extremos = self.extremos_dinamicos
-                marcas = ((i, par, 1.0) for i, par in enumerate(
-                    zip(extremos[::2], extremos[1::2]), self.id_base))
+                marcas = ((i, par, 1.0) for i, par in self.extremos_dinamicos)
             else:
                 marcas = self.anclaje.visibles(ahora.nanoseconds / 1e9)
-            for id_marca, puntos, opacidad in islice(marcas, self.estilo.cantidad):
-                activos.add(id_marca)
-                marcador = Marker(header=Header(frame_id=ODOM, stamp=self.sello.to_msg()),
-                                  ns='anda', id=id_marca, type=Marker.LINE_LIST)
-                marcador.pose.orientation.w = 1.0
-                marcador.scale.x = self.estilo.grosor
-                marcador.color.r, marcador.color.g, marcador.color.b = self.color
-                marcador.color.a = opacidad
-                marcador.lifetime = Duration(nanoseconds=restantes).to_msg()
-                marcador.points = [Point(x=x, y=y, z=float(z) + ELEVACION_RVIZ) for x, y, z in puntos]
-                marcadores.append(marcador)
+        marcas = tuple(marcas)
+        firma = (self.sello, self.color, tuple((i, opacidad) for i, _, opacidad in marcas))
+        if firma == self.ultima_publicacion:
+            return len(self.ids_publicados)
+        self.ultima_publicacion = firma
+        marcadores = []
+        activos = set()
+        for id_marca, puntos, opacidad in marcas:
+            activos.add(id_marca)
+            marcador = Marker(header=Header(frame_id=ODOM, stamp=self.sello.to_msg()),
+                              ns='anda', id=id_marca, type=Marker.LINE_LIST)
+            marcador.pose.orientation.w = 1.0
+            marcador.scale.x = self.estilo.grosor
+            marcador.color.r, marcador.color.g, marcador.color.b = self.color
+            marcador.color.a = opacidad
+            marcador.lifetime = Duration(nanoseconds=restantes).to_msg()
+            marcador.points = [Point(x=x, y=y, z=float(z) + ELEVACION_RVIZ) for x, y, z in puntos]
+            marcadores.append(marcador)
         for id_marca in sorted(self.ids_publicados - activos):
             marcadores.append(Marker(header=Header(frame_id=ODOM), ns='anda', id=id_marca,
                                      action=Marker.DELETE))

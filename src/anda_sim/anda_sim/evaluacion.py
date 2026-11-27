@@ -12,7 +12,7 @@ from std_msgs.msg import String
 
 from .ejecucion import ejecutar
 from .geometria import ETIQUETAS, METRICAS_SUELO, PREDICCION, SUELO, rotar, xyz
-from .mundos import ALTURA_SUELO, pavimento
+from .mundos import ALTURA_SUELO, altura_terreno, pavimento
 from .telemetria import publicar_json, sello_ns
 
 
@@ -101,7 +101,7 @@ def transitable(xy, cajas, escenario):
     if escenario == 'exterior':
         valido &= pavimento().contiene(xy)
     for caja in cajas[1:]:
-        if caja.minimo[2] < ALTURA_SUELO + 1.8 and caja.maximo[2] > ALTURA_SUELO:
+        if caja.clase != SUELO and caja.minimo[2] < ALTURA_SUELO + 1.8 and caja.maximo[2] > ALTURA_SUELO:
             valido &= ~((xy >= caja.minimo[:2]) & (xy <= caja.maximo[:2])).all(axis=1)
     return valido
 
@@ -118,14 +118,16 @@ class AuditorMarcas:
     def auditar(self, marcas, real, estimada, cajas, escenario):
         actuales = {}
         error_registro, error_altura, salto, desplazamiento = [], [], [], []
-        no_transitables = n = 0
+        no_transitables = n = en_desnivel = 0
         for identificador, (puntos, _, ancho, _) in marcas.items():
             fisicos = extremos_fisicos(puntos, real, estimada)
             actuales[identificador] = fisicos
             huella = muestras_huella(fisicos, ancho)
             n += len(huella)
             no_transitables += int(np.count_nonzero(~transitable(huella[:, :2], cajas, escenario)))
-            error_altura.extend((huella[:, 2] - ALTURA_SUELO) ** 2)
+            altura = altura_terreno(huella[:, :2], cajas)
+            en_desnivel += int(np.count_nonzero(altura > ALTURA_SUELO + 0.05))
+            error_altura.extend((huella[:, 2] - altura) ** 2)
             error_registro.extend(((fisicos - puntos) ** 2).sum(axis=1))
             if identificador in self.anteriores:
                 salto.extend(((fisicos - self.anteriores[identificador]) ** 2).sum(axis=1))
@@ -134,6 +136,7 @@ class AuditorMarcas:
                          for clave, extremos in actuales.items()}
         self.anteriores = actuales
         return dict(marcas=len(actuales), muestras=n, muestras_no_transitables=no_transitables,
+                    muestras_en_desnivel=en_desnivel,
                     fraccion_no_transitable=dividir(no_transitables, n),
                     error_registro_cm=rms_cm(error_registro), error_altura_cm=rms_cm(error_altura),
                     salto_cm=rms_cm(salto), desplazamiento_cm=rms_cm(desplazamiento))

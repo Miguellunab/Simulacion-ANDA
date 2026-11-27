@@ -22,13 +22,15 @@ from .ejecucion import ejecutar
 from .geometria import (
     CLOUD_DTYPE, CLOUD_FIELDS, ELEVACION_RVIZ, ETIQUETAS, IDEAL_DTYPE, IDEAL_FIELDS, MARCAS,
     METRICAS_SENSOR, MUNDO_REAL, NUBE, NUBE_IDEAL, ODOM, OPTICAL, OPTICAL_REAL,
-    REINICIO_SEGUIMIENTO, RUMBO, SUELO, rotar, xyz,
+    OBSTACULO, POSE_CAPTURA, REINICIO_SEGUIMIENTO, SUELO, rotar, xyz,
 )
 from .movimiento import (
     ALTURA_MAXIMA_GAFAS, MANDO_MARCHA, POSICIONES_INICIALES, Oscilacion, avanzar,
     paso_desde_mirada,
 )
-from .mundos import ALTURA_SUELO, CAJAS, FONDO, JUNTAS_PISO, PAVIMENTO, pavimento
+from .mundos import (
+    ALTURA_SUELO, CAJAS, FONDO, JUNTAS_PISO, PAVIMENTO, altura_terreno, pavimento,
+)
 from .proyeccion import PlanoImagen, VistaGafas
 from .sensores import Sensores
 from .telemetria import publicar_json, sello_ns
@@ -39,6 +41,7 @@ LINK_REAL = 'glasses_link_real'
 CAMARA = PlanoImagen(256, 152, 255 / 1.76, 151 / 1.04)
 ESQUINAS = np.array(list(product((False, True), repeat=3)))
 MANDO_VIGENTE_NS = 200_000_000
+ROTACION_OPTICA = Quaternion(x=-0.5, y=0.5, z=-0.5, w=0.5)
 
 
 def impactos(origen, rayos, cajas, regiones):
@@ -65,6 +68,16 @@ def impactos(origen, rayos, cajas, regiones):
             lejos = np.where(paralelo, np.inf if dentro else -np.inf, np.maximum(a, b))
             np.maximum(entrada, cerca, out=entrada)
             np.minimum(salida, lejos, out=salida)
+        if caja.pendiente:
+            # Recorta la caja envolvente al semiespacio debajo de la rampa.
+            origen_plano = origen[2] - caja.altura(origen[0])
+            direccion = rayos[region, 2] - caja.pendiente * rayos[region, 0]
+            no_paralelo = abs(direccion) > 1e-10
+            corte = np.divide(-origen_plano, direccion, out=np.zeros_like(direccion),
+                              where=no_paralelo)
+            entrada = np.maximum(entrada, np.where(direccion < -1e-10, corte, -np.inf))
+            salida = np.minimum(salida, np.where(direccion > 1e-10, corte, np.inf))
+            salida[~no_paralelo & (origen_plano > 0)] = -np.inf
         distancia = np.where(entrada >= 0, entrada, salida)
         visible = ((entrada <= salida) & (distancia >= 0.15)
                    & (distancia <= 9.0) & (distancia <= distancias[region]))
@@ -89,6 +102,16 @@ def pose_gafas(x, y, altura, inclinacion, rumbo, alabeo=0.0, marco=LINK):
     return pose
 
 
+def pose_optica(pose):
+    a, b = pose.transform.rotation, ROTACION_OPTICA
+    va, vb = xyz(a), xyz(b)
+    x, y, z = a.w * vb + b.w * va + np.cross(va, vb)
+    resultado = TransformStamped(header=pose.header, child_frame_id=OPTICAL)
+    resultado.transform.translation = pose.transform.translation
+    resultado.transform.rotation = Quaternion(x=x, y=y, z=z, w=a.w * b.w - float(va @ vb))
+    return resultado
+
+
 def imagen_rgb(plano, pixeles, cabecera):
     return Image(header=cabecera, height=plano.alto, width=plano.ancho, encoding='rgb8',
                  step=plano.ancho * 3, data=pixeles.tobytes())
@@ -111,6 +134,19 @@ def marcadores_escena(escenario, cajas):
             # Separa las mallas solo en RViz. Los rayos conservan un piso común.
             centro[2] -= 0.015
             tamano[2] -= 0.03
+        if caja.pendiente:
+            marcador = figura('escena', i, Marker.TRIANGLE_LIST, caja.color)
+            marcador.scale = Vector3(x=1.0, y=1.0, z=1.0)
+            x0, y0, z0 = caja.minimo
+            x1, y1, _ = caja.maximo
+            vertices = [(x, y, z) for x in (x0, x1) for y in (y0, y1)
+                        for z in (z0, caja.altura(x) + 0.003)]
+            caras = ((1, 5, 7, 3), (0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6))
+            for a, b, c, d in caras:
+                marcador.points.extend(Point(x=vertices[k][0], y=vertices[k][1], z=vertices[k][2])
+                                        for k in (a, b, c, a, c, d))
+            objetos.append(marcador)
+            continue
         marcador = figura('escena', i, Marker.CUBE, caja.color)
         marcador.pose.position = Point(x=float(centro[0]), y=float(centro[1]), z=float(centro[2]))
         marcador.scale = Vector3(x=float(tamano[0]), y=float(tamano[1]), z=float(tamano[2]))
@@ -140,6 +176,8 @@ class Escena(Node):
         for ajustes in (POSE, CABEZA, VISTA, SENSORES):
             declarar(self, ajustes)
         self.declare_parameter('mostrar_marco', True)
+        self.declare_parameter('ocultar_oclusiones', True)
+        self.declare_parameter('marcha_independiente', False)
         self.declare_parameter('escenario', 'interior')
         self.declare_parameter('tracking', True)
         self.declare_parameter('reinicio', 0)
@@ -172,12 +210,13 @@ class Escena(Node):
         for enlace, optica in ((LINK, OPTICAL), (LINK_REAL, OPTICAL_REAL)):
             optico = TransformStamped(header=Header(stamp=sello, frame_id=enlace),
                                       child_frame_id=optica)
-            optico.transform.rotation = Quaternion(x=-0.5, y=0.5, z=-0.5, w=0.5)
+            optico.transform.rotation = ROTACION_OPTICA
             estaticas.append(optico)
         self.tf_estatico.sendTransform(estaticas)
 
         self.nube = self.create_publisher(PointCloud2, NUBE, qos_profile_sensor_data)
         self.ideal = self.create_publisher(PointCloud2, NUBE_IDEAL, qos_profile_sensor_data)
+        self.pose_captura = self.create_publisher(TransformStamped, POSE_CAPTURA, 16)
         self.etiquetas = self.create_publisher(Image, ETIQUETAS, qos_profile_sensor_data)
         self.imagen = self.create_publisher(Image, '/anda/sim/camara/image_raw', qos_profile_sensor_data)
         self.info = self.create_publisher(
@@ -207,7 +246,10 @@ class Escena(Node):
         # Incluye las cajas que puede alcanzar el cuerpo con las gafas a su altura máxima.
         techo = ALTURA_SUELO + ALTURA_MAXIMA_GAFAS
         self.obstaculos = tuple(caja for caja in self.cajas[1:]
-                                if caja.minimo[2] < techo and caja.maximo[2] > ALTURA_SUELO)
+                                if caja.clase != SUELO and caja.minimo[2] < techo
+                                and caja.maximo[2] > ALTURA_SUELO)
+        self.superficies_elevadas = tuple((i, caja) for i, caja in enumerate(self.cajas)
+                                          if i and caja.clase == SUELO)
         self.clases = np.array([caja.clase for caja in self.cajas], dtype=np.uint32)
         self.colores = np.array([caja.color for caja in self.cajas], dtype=np.uint8)
         bajos = np.array([caja.minimo for caja in self.cajas])
@@ -221,6 +263,11 @@ class Escena(Node):
         rgb = self.colores[objetos].copy()
         superficie = (objetos == 0) & np.isclose(puntos[:, 2], ALTURA_SUELO)
         clases[(objetos == 0) & ~superficie] = 0
+        for i, caja in self.superficies_elevadas:
+            indices = objetos == i
+            sup = np.isclose(puntos[indices, 2], caja.altura(puntos[indices, 0]))
+            clases[indices] = np.where(sup, SUELO, OBSTACULO)
+            superficie[indices] = sup
         piso = np.flatnonzero(superficie)
         xy = puntos[piso, :2]
         if self.escenario != 'exterior':
@@ -261,9 +308,11 @@ class Escena(Node):
             instante = self.corte.nanoseconds / 1e9
             self.ajustes_sensor = ajustes
             self.sensores = Sensores(semilla, instante)
-            self.sensores.guardar_pose(instante, self.estado_pose(), self.estado_base())
+            self.sensores.guardar_pose(instante, self.estado_pose())
             self.siguiente_captura = instante
             self.ultima_estimada = None
+            self.seguia = False
+            self.cambio_seguimiento = self.corte.nanoseconds
             self.ultima_captura = None
             self.ultima_entrega = None
             self.ultimo_sello_entregado = None
@@ -282,8 +331,10 @@ class Escena(Node):
             self.mando = (sello, max(-1.0, min(1.0, avance)), max(-1.0, min(1.0, lateral)))
 
     def estado_base(self):
-        altura, inclinacion, giro = (p.value for p in self.get_parameters(list(POSE)))
-        return (*self.posicion, altura, inclinacion, self.rumbo_inicial + giro)
+        altura, inclinacion, giro = (p.value for p in self.get_parameters(
+            ['altura_m', 'inclinacion_deg', 'giro_deg']))
+        terreno = float(altura_terreno(self.posicion, self.cajas)) if self.superficies_elevadas else ALTURA_SUELO
+        return (*self.posicion, altura + terreno - ALTURA_SUELO, inclinacion, self.rumbo_inicial + giro)
 
     def estado_pose(self):
         x, y, altura, inclinacion, rumbo = self.estado_base()
@@ -299,26 +350,35 @@ class Escena(Node):
         instante = ahora.nanoseconds / 1e9
         cola = self.sensores.cola
         if not self.seguimiento(instante):
+            if self.seguia:
+                self.cambio_seguimiento = ahora.nanoseconds
+                self.corte = ahora
+                self.marcas.clear()
+                self.ultima_estimada = None
+                self.aviso_reinicio.publish(ahora.to_msg())
+            self.seguia = False
             cola.clear()
             return
+        if not self.seguia:
+            self.cambio_seguimiento = ahora.nanoseconds
+        self.seguia = True
         if instante >= self.siguiente_captura:
             ideal = self.camara == 'ideal'
             periodo = 0.1 if ideal else 1 / self.ajustes_sensor['frecuencia_hz']
             self.siguiente_captura = max(self.siguiente_captura + periodo, instante + 0.001)
-            estado, base = self.estado_pose(), self.estado_base()
-            self.sensores.guardar_pose(instante, estado, base)
-            pose, rumbo = (estado, base) if ideal else self.sensores.estimar(
-                instante, self.ajustes_sensor)
+            estado = self.estado_pose()
+            self.sensores.guardar_pose(instante, estado)
+            pose = estado if ideal else self.sensores.estimar(instante, self.ajustes_sensor)
             if estado != self.pose_anterior:
                 self.captura = self.capturar(estado)
                 self.pose_anterior = estado
             latencia = 0.0 if ideal else self.ajustes_sensor['latencia_ms'] / 1000
-            cola.append((instante + latencia, ahora.to_msg(), pose, rumbo, self.captura))
+            cola.append((instante + latencia, ahora.to_msg(), pose, self.captura))
             self.ultima_captura = ahora.nanoseconds
             self.capturas += 1
         while cola and cola[0][0] <= instante:
-            _, sello, pose, rumbo, captura = cola.popleft()
-            self.entregar(sello, pose, rumbo, captura)
+            _, sello, pose, captura = cola.popleft()
+            self.entregar(sello, pose, captura)
             self.ultima_entrega = self.get_clock().now().nanoseconds
             self.ultimo_sello_entregado = sello_ns(sello)
             self.entregas += 1
@@ -336,7 +396,8 @@ class Escena(Node):
         if self.mando is not None:
             sello, avance, lateral = self.mando
             if (avance or lateral) and 0 <= (ahora - sello).nanoseconds < MANDO_VIGENTE_NS:
-                giro = self.get_parameter('giro_deg').value
+                independiente = self.get_parameter('marcha_independiente').value
+                giro = self.get_parameter('rumbo_marcha_deg' if independiente else 'giro_deg').value
                 paso = paso_desde_mirada(avance, lateral, radians(self.rumbo_inicial + giro),
                                          transcurrido)
                 self.posicion = avanzar(self.posicion, paso, self.cajas[0], self.obstaculos)
@@ -348,10 +409,10 @@ class Escena(Node):
         real.header.stamp = ahora.to_msg()
         self.tf.sendTransform(real)
         instante = ahora.nanoseconds / 1e9
-        self.sensores.guardar_pose(instante, estado, self.estado_base())
+        self.sensores.guardar_pose(instante, estado)
         if self.seguimiento(instante):
             estimada = (estado if self.camara == 'ideal'
-                        else self.sensores.estimar(instante, self.ajustes_sensor)[0])
+                        else self.sensores.estimar(instante, self.ajustes_sensor))
             self.ultima_estimada = pose_gafas(*estimada).transform
 
     def renderizar(self, pose, plano, rayos, pixeles):
@@ -376,7 +437,7 @@ class Escena(Node):
         r, g, b = rgb.astype(np.uint32).T
         return puntos, np.flatnonzero(validos), (r << 16) | (g << 8) | b, clases, imagen
 
-    def entregar(self, sello, pose, rumbo, captura):
+    def entregar(self, sello, pose, captura):
         puntos, pixeles, rgb, clases, imagen = captura
         cabecera = Header(stamp=sello, frame_id=OPTICAL)
         ideal = self.camara == 'ideal'
@@ -390,10 +451,9 @@ class Escena(Node):
         if ideal:
             datos['label'] = clases
         estimada = pose_gafas(*pose)
-        intencion = pose_gafas(*rumbo, marco=RUMBO)
-        for tf in (estimada, intencion):
-            tf.header.stamp = sello
-        self.tf.sendTransform([estimada, intencion])
+        estimada.header.stamp = sello
+        self.pose_captura.publish(pose_optica(estimada))
+        self.tf.sendTransform(estimada)
         if ideal:
             self.ideal.publish(create_cloud(cabecera, IDEAL_FIELDS, datos))
         else:
@@ -438,12 +498,13 @@ class Escena(Node):
         ahora = self.get_clock().now()
         real = pose_gafas(*self.estado_pose()).transform
         estimada = self.ultima_estimada
-        activo = self.seguimiento(ahora.nanoseconds / 1e9)
+        activo = self.seguia
         posicion, angular = error_pose(real, estimada) if estimada is not None else (None, None)
         marcas = self.marcas_activas(ahora) if estimada is not None else {}
         auditoria = self.auditor.auditar(marcas, real, estimada, self.cajas, self.escenario)
         publicar_json(self.metricas, sello_ns=ahora.nanoseconds, camara=self.camara,
-                      escenario=self.escenario, seguimiento=activo, pose_retenida=(
+                      escenario=self.escenario, seguimiento=activo,
+                      cambio_seguimiento_ns=self.cambio_seguimiento, pose_retenida=(
                           not activo and estimada is not None),
                       error_posicion_cm=posicion, error_orientacion_deg=angular,
                       capturas=self.capturas, entregas=self.entregas,
@@ -464,15 +525,21 @@ class Escena(Node):
         vista = self.vista
         if estado != self.pov_anterior:
             pose = pose_gafas(*estado[1:])
-            self.fondo_pov = self.renderizar(pose, vista.plano, vista.rayos, vista.pixeles)[0]
+            fondo, validos, distancias, *_ = self.renderizar(
+                pose, vista.plano, vista.rayos, vista.pixeles)
+            self.fondo_pov = fondo
+            self.profundidad_pov = np.full(len(fondo), np.inf)
+            self.profundidad_pov[validos] = distancias
             self.pov_anterior = estado
         ahora = self.get_clock().now()
         pose = self.ultima_estimada
         marcas = self.marcas_activas(ahora).values() if pose is not None else ()
         origen = xyz(pose.translation) if pose is not None else np.zeros(3)
         rotacion = rotar(np.eye(3), pose.rotation) if pose is not None else np.eye(3)
+        ocluir = self.get_parameter('ocultar_oclusiones').value
         imagen = vista.componer(self.fondo_pov, origen, rotacion, marcas, opacidad / 100,
-                                self.get_parameter('mostrar_marco').value)
+                                self.get_parameter('mostrar_marco').value,
+                                self.profundidad_pov if ocluir else None)
         self.pov.publish(imagen_rgb(vista.plano, imagen, Header(
             stamp=ahora.to_msg(), frame_id=OPTICAL_REAL)))
 

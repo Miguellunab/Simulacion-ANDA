@@ -7,7 +7,7 @@ from tf2_ros import TransformException
 
 from anda_sim.corredor import Estilo, trazar
 from anda_sim.evaluacion import puntuar
-from anda_sim.geometria import CESPED, OBSTACULO, PARED, SUELO
+from anda_sim.geometria import CESPED, DESCONOCIDO, OBSTACULO, PARED, SUELO
 from anda_sim.lineas import Lineas
 from anda_sim.percepcion import segmentar
 from anda_sim.sensores import Sensores
@@ -33,7 +33,8 @@ def test_plano_con_pendiente_distingue_piso_cesped_escalon_y_pared():
     clases, plano = segmentar(puntos, rgb, np.array([0, 0, 1.65]), 0.035, 12, True)
     assert plano is not None
     np.testing.assert_array_equal(clases[:len(piso)] == SUELO, ~cesped)
-    assert np.all(clases[len(piso):] == OBSTACULO)
+    assert not np.any(clases[len(piso):] == SUELO)
+    assert np.count_nonzero(clases[len(piso):] == OBSTACULO) > 100
     np.testing.assert_allclose(plano.altura(np.array([3.0, 0.0])), 0.12, atol=0.01)
 
 
@@ -44,7 +45,7 @@ def test_pared_y_plataforma_a_la_altura_de_las_gafas_no_confirman_suelo():
     clases, plano = segmentar(np.vstack((pared, plataforma)), None, np.array([0, 0, 1.65]),
                               0.035, 12, False)
     assert plano is None
-    assert np.all(clases == OBSTACULO)
+    assert np.all(clases == DESCONOCIDO)
 
 
 def test_estilo_respeta_longitud_separacion_y_cantidad():
@@ -76,9 +77,9 @@ def test_sensor_reproducible_desfase_deriva_y_recuperacion():
     np.testing.assert_array_equal(a, b)
     np.testing.assert_array_equal(conserva, misma)
     assert 0 < len(a) < len(puntos)
-    uno.guardar_pose(0.0, [0, 0, 1.65, 32, 0, 0], [0, 0, 1.65, 32, 0])
-    uno.guardar_pose(0.2, [2, 0, 1.65, 32, 0, 0], [2, 0, 1.65, 32, 0])
-    estimada, _ = uno.estimar(0.2, ajustes)
+    uno.guardar_pose(0.0, [0, 0, 1.65, 32, 0, 0])
+    uno.guardar_pose(0.2, [2, 0, 1.65, 32, 0, 0])
+    estimada = uno.estimar(0.2, ajustes)
     np.testing.assert_allclose(estimada, [1.02, 0, 1.65, 33, 2, 3])
     assert uno.seguimiento(0.2, ajustes)
     assert not uno.seguimiento(0.5, ajustes)
@@ -98,6 +99,7 @@ def test_una_captura_sin_tf_no_impide_procesar_otra_reciente():
 
     pendientes = [(anterior, nube, False, anterior), (reciente, nube, False, reciente)]
     nodo = SimpleNamespace(nubes_pendientes=deque(pendientes, maxlen=16),
+                           poses_captura={}, marcos_directos=set(),
                            tf=SimpleNamespace(lookup_transform=buscar), vigencia_ns=350_000_000)
     assert Lineas.tomar_captura(nodo, ahora) == (anterior, nube, False, transformacion, anterior)
     assert list(nodo.nubes_pendientes) == [pendientes[1]]

@@ -67,11 +67,12 @@ class VistaGafas:
         self.marco = self.apertura & (
             (abs(u) >= limite_x - borde) | (abs(v) >= limite_y - borde)).ravel()
 
-    def componer(self, fondo, origen, rotacion, marcas, opacidad, mostrar_marco):
+    def componer(self, fondo, origen, rotacion, marcas, opacidad, mostrar_marco, profundidad=None):
         """Proyecta en función de la pose estimada y la óptica, sobre cualquier fondo."""
         imagen = fondo.copy()
         rayos = self.rayos[self.indices] @ rotacion
         intensidad = np.zeros(len(self.indices))
+        limite = None if profundidad is None else profundidad[self.indices] + 0.045
         for extremos, alfa, ancho, color in marcas:
             a, b = extremos
             delta = b - a
@@ -89,6 +90,8 @@ class VistaGafas:
             lateral = np.einsum('ij,j->i', local, transversal)
             cubierta = ((distancia > 0.05) & (avance >= 0.0) & (avance <= 1.0)
                         & (abs(lateral) <= ancho / 2) & (alfa > intensidad))
+            if limite is not None:
+                cubierta &= distancia <= limite
             intensidad[cubierta] = alfa
             mezcla = opacidad * alfa
             pixeles = self.indices[cubierta]

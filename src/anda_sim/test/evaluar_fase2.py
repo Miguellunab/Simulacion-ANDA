@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 import json
-from time import monotonic
+from time import monotonic, monotonic_ns
 
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import TwistStamped
@@ -48,6 +48,17 @@ CASOS = {
     'sin_profundidad': {'perdida_pct': 100.0},
     'sin_suelo_visible': {'inclinacion_deg': 0.0, 'giro_deg': 180.0},
 }
+CASOS_COMUNES = tuple(CASOS)
+CASOS.update({
+    'laboratorio': {'escenario': 'laboratorio'},
+    'laboratorio_marcha': {'escenario': 'laboratorio'},
+    'laboratorio_mirada_lateral': {'escenario': 'laboratorio', 'marcha_independiente': True,
+                                  'giro_deg': 28.0},
+    'laboratorio_ruido': {'escenario': 'laboratorio', 'ruido_cm': 2.0, 'perdida_pct': 35.0},
+    'laboratorio_ideal': {'escenario': 'laboratorio', 'camara': 'ideal'},
+    'parque_con_cesped': {'escenario': 'exterior'},
+    'camuflaje_con_cesped_exigido': CASOS['cesped_camuflado'],
+})
 
 
 class Ensayo(Node):
@@ -81,8 +92,13 @@ class Ensayo(Node):
     def ensayo(self, nombre, cambios, numero, segundos):
         escena = {clave: ajuste.defecto for clave, ajuste in (SENSORES | POSE).items()}
         escena.update(escenario='interior', camara='percepcion', reinicio=numero, semilla=42)
+        if 'rumbo_marcha_deg' in POSE:
+            escena['marcha_independiente'] = False
         escena.update(cambios)
-        self.aplicar(self.lineas, {'modo': 'dinamico' if nombre.endswith('_dinamico') else 'anclado'})
+        lineas = {'modo': 'dinamico' if nombre.endswith('_dinamico') else 'anclado'}
+        if 'rumbo_marcha_deg' in POSE:
+            lineas['exigir_cesped'] = nombre in ('camuflaje_con_cesped_exigido', 'parque_con_cesped')
+        self.aplicar(self.lineas, lineas)
         inicio_ros = self.get_clock().now().nanoseconds
         for muestras in self.datos.values():
             muestras.clear()
@@ -92,22 +108,27 @@ class Ensayo(Node):
             rclpy.spin_once(self, timeout_sec=0.02)
         if self.corte < inicio_ros:
             raise RuntimeError('No se recibió el reinicio que delimita el ensayo.')
+        corte_ensayo = self.corte
         inicio = monotonic()
         siguiente_mando = inicio
+        marcha_laboratorio = nombre in ('laboratorio_marcha', 'laboratorio_mirada_lateral')
+        en_marcha = marcha_laboratorio or nombre.startswith(('sensor_combinado', 'marcha_', 'pose_'))
         while monotonic() - inicio < segundos:
             rclpy.spin_once(self, timeout_sec=0.02)
             ahora = monotonic()
-            en_marcha = nombre.startswith(('sensor_combinado', 'marcha_', 'pose_'))
             if ahora >= siguiente_mando and en_marcha:
                 mensaje = TwistStamped()
                 mensaje.header.stamp = self.get_clock().now().to_msg()
-                if 0.8 <= ahora - inicio <= 2.8:
-                    mensaje.twist.linear.x = 0.75
-                if 2.8 < ahora - inicio <= 3.7:
-                    mensaje.twist.linear.y = 0.7
+                if marcha_laboratorio and 0.8 <= ahora - inicio <= 4.4:
+                    mensaje.twist.linear.x = 0.95
+                if not marcha_laboratorio:
+                    if 0.8 <= ahora - inicio <= 2.8:
+                        mensaje.twist.linear.x = 0.75
+                    if 2.8 < ahora - inicio <= 3.7:
+                        mensaje.twist.linear.y = 0.7
                 self.marcha.publish(mensaje)
                 siguiente_mando = ahora + 0.05
-        return resumir(self.datos, self.corte)
+        return resumir(self.datos, corte_ensayo)
 
 
 def percentil(muestras, campo, q):
@@ -120,7 +141,7 @@ def interrupciones(sensor, lineas):
     for antes, despues in zip(sensor, sensor[1:]):
         campo = 'seguimiento'
         if antes[campo] != despues[campo]:
-            cambio = despues['sello_ns']
+            cambio = despues.get('cambio_seguimiento_ns', despues['sello_ns'])
             if despues[campo]:
                 posteriores = [m for m in lineas if m['sello_ns'] >= cambio and m['marcas']]
                 medida = 'recuperacion_ms'
@@ -149,6 +170,7 @@ def resumir(datos, inicio):
     vp, fp, fn = (acumulado[k] for k in ('vp', 'fp', 'fn'))
     huella = sum(m['muestras'] for m in sensor)
     peligrosas = sum(m['muestras_no_transitables'] for m in sensor)
+    tras_entrada = [m for m in sensor if m['sello_ns'] >= inicio + 750_000_000]
     return {
         'capturas_entregadas': sensor[-1]['entregas'],
         'capturas_puntuadas': len(suelo),
@@ -165,6 +187,12 @@ def resumir(datos, inicio):
         'salto_p95_cm': percentil(sensor, 'salto_cm', 95),
         'error_altura_p95_cm': percentil(sensor, 'error_altura_cm', 95),
         'marcas_max': max(m['marcas'] for m in sensor),
+        'fraccion_con_marcas': dividir(sum(m['marcas'] > 0 for m in tras_entrada), len(tras_entrada)),
+        'muestras_en_desnivel': sum(m.get('muestras_en_desnivel', 0) for m in sensor),
+        'max_tramos_suelo': max((m.get('tramos_suelo', 0) for m in lineas), default=0),
+        'rumbo_por_fuente': dict(Counter(m['rumbo'] for m in lineas if 'rumbo' in m)),
+        'pose_por_fuente': dict(Counter(m['fuente_pose'] for m in lineas if 'fuente_pose' in m)),
+        'descartes_tf': max(m['descartes_tf'] for m in lineas) - min(m['descartes_tf'] for m in lineas),
         'huella_no_transitable': dividir(peligrosas, huella),
         'muestras_de_huella': huella,
         'estados': sorted({m['estado'] for m in lineas}),
@@ -176,6 +204,8 @@ def main():
     opciones = argparse.ArgumentParser(description=__doc__)
     opciones.add_argument('--segundos', type=float, default=5.0)
     opciones.add_argument('--casos', nargs='+', choices=list(CASOS), default=list(CASOS))
+    opciones.add_argument('--comparables', action='store_true',
+                          help='Ejecuta solo los casos disponibles en la etiqueta anda-fase-2.')
     args = opciones.parse_args()
     rclpy.init()
     nodo = Ensayo()
@@ -186,8 +216,10 @@ def main():
         grafo = Counter(nodo.get_node_names())
         if any(grafo[nombre] > 1 for nombre in ('anda_escena', 'anda_lineas', 'anda_evaluacion')):
             raise RuntimeError('Hay varias instancias de ANDA en el dominio ROS.')
-        for numero, nombre in enumerate(args.casos, 1):
-            resultado = nodo.ensayo(nombre, CASOS[nombre], numero, args.segundos)
+        seleccion = [n for n in args.casos if not args.comparables or n in CASOS_COMUNES]
+        inicio = monotonic_ns()
+        for numero, nombre in enumerate(seleccion):
+            resultado = nodo.ensayo(nombre, CASOS[nombre], inicio + numero, args.segundos)
             print(json.dumps({nombre: resultado}, ensure_ascii=False), flush=True)
     finally:
         nodo.destroy_node()

@@ -20,6 +20,7 @@ POSE = {
     'altura_m': Ajuste('Altura de las gafas', 1.65, 0.75, ALTURA_MAXIMA_GAFAS, 'm', 100),
     'inclinacion_deg': Ajuste('Mirar hacia abajo', 32.0, 0.0, 75.0, '°'),
     'giro_deg': Ajuste('Girar la mirada', 0.0, -180.0, 180.0, '°'),
+    'rumbo_marcha_deg': Ajuste('Rumbo de marcha', 0.0, -180.0, 180.0, '°'),
 }
 ANCLAJE = {
     'zona_muerta_deg': Ajuste('Zona muerta', 10.0, 0.0, 19.0, '°'),
@@ -43,12 +44,13 @@ LINEAS = {
     'grosor_cm': Ajuste('Grosor', 6.7, 1.0, 22.0, 'cm', 10),
     'longitud_m': Ajuste('Longitud máxima', 3.2, 0.3, 3.2, 'm', 100),
     'separacion_m': Ajuste('Separación', 0.64, 0.32, 1.60, 'm', 100),
-    'cantidad': Ajuste('Cantidad máxima visible', 8.0, 1.0, 12.0),
+    'cantidad': Ajuste('Cantidad del corredor', 8.0, 1.0, 12.0),
     'caducidad_ms': Ajuste('Vigencia desde la captura', 350.0, 100.0, 1500.0, 'ms'),
 }
 PERCEPCION = {
-    'tolerancia_cm': Ajuste('Distancia máxima al plano', 3.5, 1.0, 8.0, 'cm', 10),
+    'tolerancia_cm': Ajuste('Tolerancia base al plano', 3.5, 1.0, 8.0, 'cm', 10),
     'pendiente_deg': Ajuste('Inclinación máxima del plano', 12.0, 2.0, 25.0, '°'),
+    'altura_suelo_m': Ajuste('Altura de cámara esperada', 1.65, 0.75, 2.25, 'm', 100),
 }
 SENSORES = {
     'frecuencia_hz': Ajuste('Frecuencia RGB y profundidad', 10.0, 2.0, 30.0, 'Hz'),
@@ -66,6 +68,7 @@ SENSORES = {
 }
 MODOS = ('anclado', 'dinamico')
 CAMARAS = ('percepcion', 'ideal')
+RUMBOS = ('auto', 'estimado', 'mirada')
 
 
 def declarar(nodo, ajustes):
