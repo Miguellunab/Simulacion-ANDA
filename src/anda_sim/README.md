@@ -9,7 +9,7 @@ El panel envía la dirección de marcha a `/anda/movimiento`. La escena calcula 
 Los dos modos usan la nube etiquetada de `/anda/sensor/nube` y el mismo trazado de corredor. La rejilla de 16 cm selecciona filas contiguas de suelo confirmado y propone marcas transversales cada 64 cm. En la casa, las marcas se ajustan al piso visible alrededor de paredes y muebles. En el parque, el césped estrecha las marcas a lo ancho del sendero.
 
 - **Dinámico** vuelve a calcular extremos con el origen y la dirección de la cámara en cada captura.
-- **Anclado** fija una rejilla en `odom` para el trayecto. La ventana de búsqueda avanza por múltiplos de la rejilla. Los extremos de una marca conservan sus coordenadas hasta que se rebasa o se invalida. Para extender el trayecto se necesita suelo confirmado por una captura reciente.
+- **Anclado** fija una rejilla en `odom` para el trayecto. La ventana de búsqueda se desplaza por múltiplos de la rejilla tanto al avanzar como al retroceder. Las filas que vuelven a quedar por delante se pueden poblar si una captura reciente confirma el suelo. Una separación lateral de 64 cm permite proponer un corredor paralelo con el mismo rumbo y la misma fase longitudinal. Las marcas que encajan conservan sus coordenadas y las que cambian usan el fundido.
 
 El giro compara el rumbo nominal con el del trayecto. La confirmación acumula tiempo sobre 20°. Entre ese umbral y la zona muerta la confirmación se pausa. Volver a la zona muerta o invertir el sentido del giro reinicia la cuenta. Tras confirmar un corredor nuevo, se escalonan la aparición y el desvanecimiento de las marcas.
 
@@ -17,7 +17,9 @@ El cálculo supone piso plano. Una marca ya confirmada puede quedar fuera de la 
 
 ## Primera persona
 
-`/anda/sim/gafas/image_raw` muestra una vista monocular con 96° horizontales de entorno por defecto. La detección conserva la cámara sintética de aproximadamente 83° horizontales y 55° verticales en `/anda/sim/camara/image_raw`. La apertura de las pantallas se calcula aparte como 52° diagonales a 16:10, unos 45° horizontales y 29° verticales. El renderizador dibuja las marcas sobre los impactos visibles de los rayos con el piso dentro de esa apertura. El borde de ayuda se puede ocultar desde el panel.
+`/anda/sim/gafas/image_raw` muestra una vista monocular con 96° horizontales de entorno por defecto. La detección conserva la cámara sintética de aproximadamente 83° horizontales y 55° verticales en `/anda/sim/camara/image_raw`. La apertura de las pantallas se calcula aparte como 52° diagonales a 16:10, unos 45° horizontales y 29° verticales. El renderizador dibuja las marcas sobre los impactos visibles de los rayos con el piso dentro de esa apertura. Un marco cian opaco de 2 píxeles delimita el área de proyección y se puede ocultar desde el panel.
+
+Las marcas son rojas y tienen 6,7 cm de grosor en el suelo. La casa usa paredes gris azulado y juntas de piso más oscuras para distinguir las superficies en la cámara y en RViz.
 
 ## Diagnóstico
 

@@ -11,9 +11,10 @@ from .recorridos import CURVAS_PAVIMENTO
 
 ALTURA_SUELO = 0.15
 FONDO = (32, 40, 51)
-PORCELANA = (221, 225, 224)
-BLANCO = (246, 244, 238)
-ZOCALO = (188, 186, 178)
+PORCELANA = (197, 203, 202)
+JUNTAS_PISO = (145, 157, 155)
+PARED_INTERIOR = (91, 114, 138)
+ZOCALO = (61, 75, 93)
 MADERA = (161, 115, 77)
 MADERA_OSCURA = (120, 80, 57)
 SALVIA = (105, 130, 118)
@@ -55,12 +56,12 @@ def arbol(x, y):
 
 INTERIOR = (
     caja(-2.2, -4.8, 12.0, 4.8, -0.16, 0, PORCELANA, SUELO),
-    caja(-2.2, 4.66, 12.0, 4.85, 0, 2.2, BLANCO, PARED),
-    caja(11.85, -4.8, 12.05, 4.8, 0, 2.2, BLANCO, PARED),
+    caja(-2.2, 4.66, 12.0, 4.85, 0, 2.2, PARED_INTERIOR, PARED),
+    caja(11.85, -4.8, 12.05, 4.8, 0, 2.2, PARED_INTERIOR, PARED),
     caja(-2.2, 4.59, 11.85, 4.66, 0, 0.10, ZOCALO, PARED),
     caja(11.78, -4.8, 11.85, 4.59, 0, 0.10, ZOCALO, PARED),
     # Tabique central y mobiliario a los lados de los recorridos.
-    caja(5.0, -0.81, 8.35, 0.86, 0, 1.72, BLANCO, PARED),
+    caja(5.0, -0.81, 8.35, 0.86, 0, 1.72, PARED_INTERIOR, PARED),
     caja(5.0, 0.86, 8.35, 0.94, 0, 0.10, ZOCALO, PARED),
     caja(5.0, -0.89, 8.35, -0.81, 0, 0.10, ZOCALO, PARED),
     caja(9.35, 3.77, 11.15, 4.49, 0.67, 0.77, MADERA),

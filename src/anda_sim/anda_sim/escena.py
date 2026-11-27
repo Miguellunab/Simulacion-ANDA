@@ -25,7 +25,7 @@ from .movimiento import (
     ALTURA_MAXIMA_GAFAS, MANDO_MARCHA, POSICIONES_INICIALES, Oscilacion, avanzar,
     paso_desde_mirada,
 )
-from .mundos import ALTURA_SUELO, CAJAS, FONDO, PAVIMENTO, pavimento
+from .mundos import ALTURA_SUELO, CAJAS, FONDO, JUNTAS_PISO, PAVIMENTO, pavimento
 from .proyeccion import PlanoImagen, VistaGafas
 
 
@@ -111,7 +111,7 @@ def marcadores_escena(escenario, cajas):
         objetos.append(marcador)
 
     if escenario == 'interior':
-        juntas = figura('piso', 0, Marker.LINE_LIST, (173, 181, 179))
+        juntas = figura('piso', 0, Marker.LINE_LIST, JUNTAS_PISO)
         juntas.scale.x = 0.012
         z = ALTURA_SUELO + 0.003
         for x in np.arange(-1.8, 11.8, 0.60):
@@ -200,7 +200,7 @@ class Escena(Node):
         if self.escenario == 'interior':
             fraccion = xy - np.round(xy / 0.60) * 0.60
             juntas = np.any(np.abs(fraccion) < 0.012, axis=1)
-            rgb[piso[juntas]] = (173, 181, 179)
+            rgb[piso[juntas]] = JUNTAS_PISO
         else:
             camino = pavimento().contiene(xy)
             clases[piso[camino]] = SUELO

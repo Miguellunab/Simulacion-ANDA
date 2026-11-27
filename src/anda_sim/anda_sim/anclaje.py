@@ -5,12 +5,14 @@ from math import atan2, cos, degrees, floor, hypot, radians, sin
 
 import numpy as np
 
-from .corredor import CELDA, MARGEN, PASO_FILAS, trazar
+from .corredor import CELDA, FILAS, MARGEN, PASO_FILAS, trazar
 from .geometria import SUELO
 
 
 ESPACIADO = PASO_FILAS * CELDA
+HORIZONTE = FILAS * CELDA
 UMBRAL_GIRO = 20.0
+UMBRAL_LATERAL = ESPACIADO
 MARGEN_PASO = 0.08
 ESCALON = 0.045
 
@@ -42,14 +44,14 @@ class Marca:
 
 
 class Trayecto:
-    def __init__(self, origen, rumbo, nivel):
+    def __init__(self, origen, rumbo, nivel, lateral=0.0):
         self.origen = origen.copy()
         self.rumbo = rumbo
         self.nivel = nivel
+        self.lateral = lateral
         angulo = radians(rumbo)
         c, s = cos(angulo), sin(angulo)
         self.ejes = np.array([[c, -s], [s, c]])
-        self.superada = None
         self.marcas = []
 
     def local(self, puntos):
@@ -58,11 +60,10 @@ class Trayecto:
     def candidatas(self, puntos, clases, posicion):
         # Desplaza la ventana de búsqueda por celdas enteras. La fase de todas
         # las filas y columnas de la rejilla queda fija para este trayecto.
-        frente, lado = self.local(posicion)
+        frente = self.local(posicion)[0]
         fila = floor(frente / ESPACIADO)
-        celda = floor(lado / CELDA + 0.5)
         base = self.origen.copy()
-        base[:2] += self.ejes @ [fila * ESPACIADO, celda * CELDA]
+        base[:2] += self.ejes @ [fila * ESPACIADO, self.lateral]
         extremos = trazar(puntos, clases, base, self.ejes[:, 0])
         for a, b in zip(extremos[::2], extremos[1::2]):
             local = self.local(np.array([a, b]))
@@ -75,8 +76,7 @@ class Trayecto:
         seguras = []
         for marca in self.marcas:
             profundidad = marca.local[0, 0]
-            if paso and profundidad + MARGEN_PASO < frente:
-                self.superada = marca.fila
+            if paso and (profundidad + MARGEN_PASO < frente or profundidad > frente + HORIZONTE):
                 continue
             if marca_bloqueada(marca.local, bloqueos) or acceso_bloqueado(
                     referencia, marca.local, bloqueos):
@@ -135,11 +135,22 @@ class Anclaje:
             nuevo = Trayecto(posicion, rumbo, np.median(suelos))
             self.extender(nuevo, puntos, clases, posicion, obstaculos, ahora, ajustes)
             if nuevo.marcas:
-                self.retirar(ahora, ajustes['salida_ms'] / 1000)
-                self.trayecto = nuevo
+                self.adoptar(nuevo, ahora, ajustes)
                 self.sentido_giro = 0
                 self.ultimo_giro_alto = None
                 self.tiempo_giro = 0.0
+                return
+
+        trayecto = self.trayecto
+        lado = trayecto.local(posicion)[1]
+        if abs(lado - trayecto.lateral) >= UMBRAL_LATERAL:
+            lateral = floor(lado / CELDA + 0.5) * CELDA
+            paralelo = Trayecto(trayecto.origen, trayecto.rumbo, trayecto.nivel, lateral)
+            reutilizables = {marca.fila: marca for marca in trayecto.marcas}
+            self.extender(paralelo, puntos, clases, posicion, obstaculos, ahora, ajustes,
+                          reutilizables)
+            if paralelo.marcas:
+                self.adoptar(paralelo, ahora, ajustes)
                 return
         self.extender(self.trayecto, puntos, clases, posicion, obstaculos, ahora, ajustes)
 
@@ -160,32 +171,52 @@ class Anclaje:
         self.ultimo_giro_alto = ahora
         return self.tiempo_giro >= ajustes['espera_giro_ms'] / 1000
 
-    def extender(self, trayecto, puntos, clases, posicion, obstaculos, ahora, ajustes):
-        ultima = trayecto.marcas[-1].fila if trayecto.marcas else trayecto.superada
+    def extender(self, trayecto, puntos, clases, posicion, obstaculos, ahora, ajustes,
+                 reutilizables=None):
         persona = trayecto.local(posicion)
-        referencia = (persona if not trayecto.marcas else
-                      (trayecto.marcas[-1].local[0, 0], trayecto.marcas[-1].local[:, 1].mean()))
+        referencia = persona
         bloqueos = trayecto.local(obstaculos)
+        existentes = {marca.fila: marca for marca in trayecto.marcas}
+        # Al retroceder se vuelven a observar filas entre la persona y las
+        # marcas existentes. Se pueden poblar con la misma fase de la rejilla.
+        candidatas = {fila: (mundo, local)
+                      for fila, mundo, local in trayecto.candidatas(puntos, clases, posicion)
+                      if local[0, 0] > persona[0] and fila not in existentes}
         entrada = ajustes['entrada_ms'] / 1000
         nuevas = 0
-        for fila, mundo, local in trayecto.candidatas(puntos, clases, posicion):
-            if local[0, 0] <= persona[0] or (ultima is not None and fila <= ultima):
-                continue
+        seguras = []
+        for fila in sorted(existentes.keys() | candidatas.keys()):
+            marca = existentes.get(fila)
+            if marca is None:
+                mundo, local = candidatas[fila]
+                anterior = reutilizables.get(fila) if reutilizables is not None else None
+                if anterior is not None and np.allclose(local, anterior.local, rtol=0, atol=MARGEN):
+                    marca = anterior
+            if marca is not None:
+                local = marca.local
             if marca_bloqueada(local, bloqueos) or acceso_bloqueado(referencia, local, bloqueos):
                 break
-            inicio = ahora + nuevas * min(ESCALON, entrada)
-            trayecto.marcas.append(Marca(self.siguiente_id, mundo, local, fila, inicio, entrada))
-            self.siguiente_id += 1
-            nuevas += 1
+            if marca is None:
+                inicio = ahora + nuevas * min(ESCALON, entrada)
+                marca = Marca(self.siguiente_id, mundo, local, fila, inicio, entrada)
+                self.siguiente_id += 1
+                nuevas += 1
+            seguras.append(marca)
             referencia = (local[0, 0], local[:, 1].mean())
+        trayecto.marcas = seguras
 
-    def retirar(self, ahora, salida):
+    def adoptar(self, nuevo, ahora, ajustes):
+        conservadas = {marca.id for marca in nuevo.marcas}
+        self.trayecto.marcas = [m for m in self.trayecto.marcas if m.id not in conservadas]
+        salida = ajustes['salida_ms'] / 1000
         for indice, marca in enumerate(self.trayecto.marcas):
             retiro = ahora + indice * min(ESCALON, salida)
             marca.opacidad_retiro = marca.opacidad(retiro)
             marca.retiro = retiro
             marca.salida = salida
-        self.retirados.append(self.trayecto)
+        if self.trayecto.marcas:
+            self.retirados.append(self.trayecto)
+        self.trayecto = nuevo
 
     def visibles(self, ahora):
         for trayecto in self.retirados:

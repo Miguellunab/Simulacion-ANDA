@@ -6,7 +6,7 @@ from .geometria import SUELO
 
 
 CELDA = 0.16
-GROSOR = 0.055
+GROSOR = 0.067
 MARGEN = GROSOR / 2
 FILAS = 32
 COLUMNAS = 40

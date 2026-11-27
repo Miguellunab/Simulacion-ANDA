@@ -13,6 +13,7 @@ ODOM = 'odom'
 OPTICAL = 'glasses_optical'
 RUMBO = 'anda_rumbo'
 MARCAS = '/anda/lineas'
+COLOR_MARCA = (234, 40, 49)
 REINICIO_SEGUIMIENTO = '/anda/reinicio_seguimiento'
 VIGENCIA_MARCAS_NS = 350_000_000
 CLOUD_DTYPE = np.dtype([

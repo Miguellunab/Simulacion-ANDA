@@ -30,9 +30,9 @@ El comando abre la casa. Para empezar en el parque, ejecuta `ros2 launch anda_si
 
 Mantén el foco en **ANDA · Movimiento** para usar el teclado. Puedes caminar en diagonal y pisar el césped. Las paredes y los objetos frenan el movimiento.
 
-En **Anclaje**, alterna entre **Anclaje adaptativo** y **Dinámico original**. El primero retira las marcas al rebasarlas y añade otras adelante. Con los ajustes iniciales, los giros de hasta 10° quedan en la zona muerta. Un giro superior a 20° durante unos 400 ms permite evaluar otro camino. Si se confirma un corredor, las marcas cambian de opacidad de forma escalonada en sus posiciones originales.
+En **Anclaje**, alterna entre **Anclaje adaptativo** y **Dinámico original**. El primero retira las marcas al rebasarlas y añade otras adelante. Si retrocedes, repone las marcas más cercanas sobre el suelo que la cámara vuelve a confirmar. Si te desplazas lateralmente, puede cambiar a un corredor paralelo sin que tengas que girar la cabeza. Con los ajustes iniciales, los giros de hasta 10° quedan en la zona muerta. Un giro superior a 20° durante unos 400 ms permite evaluar otro camino. Si se confirma un corredor, las marcas cambian de opacidad de forma escalonada en sus posiciones originales.
 
-En **Cabeza**, ajusta la oscilación vertical, lateral y angular durante la marcha y la intensidad y frecuencia del temblor. En **Vista**, ajusta los campos visuales, el borde de proyección y la opacidad de las marcas.
+En **Cabeza**, ajusta la oscilación vertical, lateral y angular durante la marcha y la intensidad y frecuencia del temblor. En **Vista**, ajusta los campos visuales y la opacidad de las marcas rojas. Usa **Mostrar borde de proyección** para mostrar u ocultar el marco cian.
 
 **Vista de las gafas** muestra el entorno desde el punto de vista de la persona en RViz. Solo la región central proyecta marcas. Está modelada con el FOV de 52° anunciado para la VITURE Luma Ultra, interpretado como diagonal. La vista 3D de RViz permite inspeccionar las marcas desde fuera y **Cámara RGB sintética** muestra el sensor. [Especificaciones de VITURE](https://www.viture.com/en-US/academy/xr-glasses/luma-series)
 

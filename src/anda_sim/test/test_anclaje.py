@@ -10,7 +10,7 @@ from anda_sim.geometria import OBSTACULO, SUELO
 AJUSTES = {nombre: ajuste.defecto for nombre, ajuste in ANCLAJE.items()}
 
 
-def observar(anclaje, segundos, x=0.0, giro=0.0, obstaculo=None):
+def observar(anclaje, segundos, x=0.0, giro=0.0, obstaculo=None, y=0.0):
     eje = np.arange(-6.0, 8.0, 0.06)
     a, b = np.meshgrid(eje, eje)
     suelo = np.column_stack([a.ravel(), b.ravel(), np.zeros(a.size)])
@@ -20,7 +20,7 @@ def observar(anclaje, segundos, x=0.0, giro=0.0, obstaculo=None):
         suelo = np.vstack([suelo, obstaculo])
         clases = np.append(clases, np.full(len(obstaculo), OBSTACULO))
     angulo = radians(giro)
-    anclaje.actualizar(suelo, clases, np.array([x, 0.0, 1.65]),
+    anclaje.actualizar(suelo, clases, np.array([x, y, 1.65]),
                        np.array([cos(angulo), sin(angulo), 0.0]), segundos, AJUSTES)
 
 
@@ -43,6 +43,48 @@ def test_marcha_conserva_extremos_y_extiende_el_trayecto():
     for id_marca in inicio.keys() & fin.keys():
         assert fin[id_marca] == inicio[id_marca]
     assert all(extremos[0][0] > 2.0 for extremos, _ in fin.values())
+
+
+def test_retroceso_repone_filas_rebasadas_y_extiende_por_delante_del_usuario():
+    anclaje = Anclaje()
+    observar(anclaje, 0.0)
+    inicio = marcas(anclaje, 0.7)
+    observar(anclaje, 1.0, x=1.9)
+    avance = marcas(anclaje, 1.7)
+    observar(anclaje, 2.0, x=-1.2)
+    retroceso = marcas(anclaje, 2.7)
+
+    anteriores = {round(extremos[0][0], 3) for extremos, _ in inicio.values()}
+    rebasadas = anteriores - {round(extremos[0][0], 3) for extremos, _ in avance.values()}
+    filas_retornadas = {round(extremos[0][0], 3) for extremos, _ in retroceso.values()}
+    assert len(rebasadas) >= 2 and rebasadas <= filas_retornadas
+    assert -1.2 < min(filas_retornadas) < 0
+    assert avance.keys() & retroceso.keys()
+    for id_marca in avance.keys() & retroceso.keys():
+        assert avance[id_marca] == retroceso[id_marca]
+
+
+def test_paso_lateral_cambia_el_corredor_con_fundido_sin_mover_los_extremos():
+    anclaje = Anclaje()
+    observar(anclaje, 0.0)
+    originales = marcas(anclaje, 0.7)
+    observar(anclaje, 0.8, y=0.35)
+    assert marcas(anclaje, 0.8) == originales
+
+    observar(anclaje, 1.0, y=1.12)
+    durante = marcas(anclaje, 1.15)
+    assert durante.keys() & originales.keys()
+    assert durante.keys() - originales.keys()
+    for id_marca in durante.keys() & originales.keys():
+        assert durante[id_marca][0] == originales[id_marca][0]
+    izquierda = marcas(anclaje, 1.8)
+    assert izquierda and not izquierda.keys() & originales.keys()
+    assert all(np.mean(np.array(extremos)[:, 1]) > 0.9 for extremos, _ in izquierda.values())
+
+    observar(anclaje, 2.0, y=-1.12)
+    derecha = marcas(anclaje, 2.8)
+    assert derecha and not derecha.keys() & izquierda.keys()
+    assert all(np.mean(np.array(extremos)[:, 1]) < -0.9 for extremos, _ in derecha.values())
 
 
 def test_giro_breve_se_cancela_y_giro_sostenido_cruza_opacidades():

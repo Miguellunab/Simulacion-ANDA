@@ -20,7 +20,9 @@ from .ajustes import ANCLAJE, MODOS, declarar
 from .anclaje import Anclaje
 from .corredor import GROSOR, trazar
 from .ejecucion import ejecutar
-from .geometria import MARCAS, ODOM, REINICIO_SEGUIMIENTO, RUMBO, VIGENCIA_MARCAS_NS, rotar, xyz
+from .geometria import (
+    COLOR_MARCA, MARCAS, ODOM, REINICIO_SEGUIMIENTO, RUMBO, VIGENCIA_MARCAS_NS, rotar, xyz,
+)
 
 
 ESPERA_TF_NS = 150_000_000
@@ -152,7 +154,9 @@ class Lineas(Node):
                                   ns='anda', id=id_marca, type=Marker.LINE_LIST)
                 marcador.pose.orientation.w = 1.0
                 marcador.scale.x = GROSOR
-                marcador.color.g, marcador.color.b, marcador.color.a = 0.67, 1.0, opacidad
+                marcador.color.r, marcador.color.g, marcador.color.b = (
+                    canal / 255 for canal in COLOR_MARCA)
+                marcador.color.a = opacidad
                 marcador.lifetime = Duration(nanoseconds=restantes).to_msg()
                 # Eleva la visualización de RViz para evitar mezclarla con la malla.
                 marcador.points = [Point(x=x, y=y, z=float(z) + 0.012) for x, y, z in puntos]

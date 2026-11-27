@@ -5,6 +5,8 @@ from math import hypot, radians, tan
 
 import numpy as np
 
+from .geometria import COLOR_MARCA
+
 
 @dataclass(frozen=True)
 class PlanoImagen:
@@ -61,7 +63,7 @@ class VistaGafas:
         aspecto = 1920 / 1200
         limite_y = tan(radians(fov_diagonal) / 2) / hypot(aspecto, 1)
         limite_x = limite_y * aspecto
-        borde = 1 / focal
+        borde = 2 / focal
         self.apertura = ((abs(u) <= limite_x) & (abs(v) <= limite_y)).ravel()
         self.marco = self.apertura & (
             (abs(u) >= limite_x - borde) | (abs(v) >= limite_y - borde)).ravel()
@@ -88,7 +90,7 @@ class VistaGafas:
         visibles = intensidad > 0.0
         pixeles = indices[visibles]
         alfa = opacidad * intensidad[visibles, None]
-        imagen[pixeles] = imagen[pixeles] * (1.0 - alfa) + [0, 171, 255] * alfa
+        imagen[pixeles] = imagen[pixeles] * (1.0 - alfa) + np.array(COLOR_MARCA) * alfa
         if mostrar_marco:
-            imagen[self.marco] = 0.70 * imagen[self.marco] + 0.30 * np.array([196, 220, 231])
+            imagen[self.marco] = (0, 215, 255)
         return imagen
