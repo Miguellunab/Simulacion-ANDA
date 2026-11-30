@@ -18,6 +18,16 @@ ros2 launch anda_sim suelo.launch.py
 
 El comando abre la casa. Para empezar en el parque, ejecuta `ros2 launch anda_sim suelo.launch.py escenario:=exterior`. También puedes cambiar de escenario desde el panel **ANDA · Movimiento**.
 
+## Cámara real
+
+El modo de cámara real genera guías radiales a partir del video RGB y la pose visual. Abre **ANDA · Cámara real** con `ros2 launch anda_sim camara.launch.py`, apunta el recuadro hacia un piso blanco con juntas o textura y pulsa **Tomar referencia del piso**. Las guías se proyectan sobre el plano del piso y se recortan con la máscara del fotograma. Para comparar con el algoritmo anterior de marcas ancladas por corredor, añade `geometria:=corredor` al mismo launch.
+
+Consulta [Cámara USB en Raspberry Pi](docs/camara-usb.md) para arrancar la Logitech C920 y ajustar su altura e inclinación.
+
+## Banco de geometría radial
+
+Ejecuta `ros2 run anda_sim radial_demo --modo malla` después de compilar y cargar el espacio de trabajo. Ajusta la posición, el giro y la inclinación simulados para comprobar las líneas tangentes en una vista cenital. El selector **Vista** permite mostrar solo las líneas o inspeccionar la geometría de referencia. Esta Fase 1 funciona en una ventana independiente. [Diagnóstico, parámetros y plan de integración](docs/malla-radial.md)
+
 ## Controles
 
 | Control | Acción |

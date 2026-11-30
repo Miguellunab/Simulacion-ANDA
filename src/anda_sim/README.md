@@ -21,6 +21,20 @@ El cálculo supone piso plano. Una marca ya confirmada puede quedar fuera de la 
 
 Las marcas son rojas y tienen 6,7 cm de grosor en el suelo. La casa usa paredes gris azulado y juntas de piso más oscuras para distinguir las superficies en la cámara y en RViz.
 
+## Imagen de una cámara real
+
+`camara.launch.py` ejecuta un nodo que recibe `sensor_msgs/Image` en `/anda/camara/image_raw` (`rgb8` o `bgr8`) y publica `/anda/camara/marcas` en `rgb8` y `/anda/camara/mascara_piso` en `mono8` con el encabezado original. La máscara vale 255 para los píxeles aceptados y 0 para el resto. Los tres tópicos usan QoS Best Effort. El servicio `/anda/camara/tomar_referencia` de tipo `std_srvs/srv/Trigger` permite iniciar otro anclaje y otro origen de odometría en el encuadre actual.
+
+`piso_rgb.py` combina crominancia, luminosidad mínima y contraste local para excluir posibles oclusiones. El recuadro inicia el anclaje cuando hay piso y textura. `anclaje_visual.py` sigue esquinas con flujo óptico bidireccional y RANSAC. Cada 500 ms se inspecciona una rejilla métrica del piso visible y se actualiza el soporte para seguir puntos. El modo radial usa `radial_camara.py` para convertir el eje frontal de la pose en tangentes y el modo `corredor` conserva las marcas que genera `mapa_marcas.py`. Ambos reproyectan las marcas con la homografía actual y recortan toda su huella con la máscara del fotograma.
+
+`odometria_visual.py` lleva los puntos de seguimiento al plano métrico inicial y estima posición y orientación con PnP. Publica `nav_msgs/Odometry` en `/anda/camara/odom` y TF entre `anda_odom_visual` y `anda_camara_visual_optica`, con el sello de la imagen. El origen está en el piso debajo de la cámara inicial. Las velocidades se calculan entre poses consecutivas válidas y las covarianzas publicadas son heurísticas. La escala y la precisión dependen de `altura_m`, `inclinacion_deg` y `fov_horizontal_deg`. Si se pierde la pose, se suspenden las actualizaciones de odometría hasta recuperarla.
+
+Tras perder el seguimiento, el nodo oculta las marcas y busca reconocer con ORB el encuadre inicial o hasta tres vistas intermedias del mismo piso. El anclaje se conserva durante la sesión y se reinicia al usar el botón de reinicio o cambiar la resolución. La precisión depende de las características visibles y la calibración inicial. [Captura USB, ajuste radial y límites del detector](../../docs/camara-usb.md)
+
+## Geometría radial experimental
+
+`radial.py` recibe posición y mirada en un marco métrico con suelo en `z = 0`. Emite extremos y punto de tangencia con un ID por circunferencia. `visor_radial.py` usa esa API con una pose simulada y dibuja en una vista cenital. El banco se ejecuta mediante `ros2 run anda_sim radial_demo` y el render se actualiza por eventos de Qt. [Geometría, verificación y fases de integración](../../docs/malla-radial.md)
+
 ## Diagnóstico
 
 Agrega `rviz:=false` al launch para ejecutar los nodos sin la interfaz gráfica. Cada ejecución separa su cámara, TF y marcadores en un dominio ROS propio. Para inspeccionar una sesión desde otra terminal, usa el dominio indicado al arrancar. Si imprime `ROS_DOMAIN_ID=40`, ejecuta los siguientes comandos.
