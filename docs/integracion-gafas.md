@@ -36,3 +36,8 @@ Antes de entrenar, mide cuántas veces el modelo pinta césped, una pared o un o
 El modo anclado conserva en `odom` las marcas aceptadas y usa una ventana móvil de la misma rejilla para añadir otras. Al retroceder vuelve a poblar las filas que la cámara confirma cerca del usuario. Un desplazamiento lateral puede activar la búsqueda de un corredor paralelo. Estima la dirección con el desplazamiento de las últimas poses, la geometría del corredor y el eje óptico. La fuente puede elegirse desde Qt. El renderizador sigue usando la pose de presentación de la cabeza.
 
 La primera prueba con las gafas puede hacerse en RViz moviendo la cabeza y comprobando la alineación de la pose, la máscara RGB y la nube. Las marcas se publican en `/anda/lineas` como `MarkerArray` con alfa individual. Para llevarlas luego a las gafas, el renderizador XR debe reproyectar los extremos desde `odom` usando la pose y la proyección de cada ojo al tiempo de visualización, con las correspondientes pruebas de oclusión y recorte. El visor simulado es monocular y usa 52° como diagonal de una apertura de aspecto 16:10. La proyección de cada ojo, los extrínsecos, la distorsión y la transmisión del entorno se deben verificar en el dispositivo. [Especificaciones VITURE Luma Ultra](https://www.viture.com/en-US/academy/xr-glasses/luma-series)
+
+### Visor independiente para Fedora
+
+La [guía VITURE para Fedora](viture-camera-renderer.md) describe la captura
+frontal UVC y el visor de sólo líneas, con un puente de `/anda/lineas` y TF.

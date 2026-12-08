@@ -70,3 +70,22 @@ Puedes ejecutar con `rviz:=false` para recopilar métricas en consola, o añadir
 | [`docs/evaluacion-fase-2c.md`](docs/evaluacion-fase-2c.md) | Comparativa Codex vs. Fase 2C, memoria 6DoF y benchmark reproducible. |
 | [`docs/evaluacion-fase-2.md`](docs/evaluacion-fase-2.md) | Referencia de los ensayos originales de la fase 2. |
 | [`AGENTS.md`](AGENTS.md) | Instrucciones para trabajar en el repositorio. |
+
+## VITURE Luma Ultra en Fedora KDE
+
+Los componentes VITURE se ejecutan desde `tools/viture/`. Para diagnosticar la
+cámara frontal y enumerar las pantallas:
+
+```bash
+python3 tools/viture/camera.py probe
+python3 tools/viture/render.py --list
+```
+
+Con la UVC conectada por un enlace de datos USB, abre el vídeo en el portátil con
+`python3 tools/viture/camera.py preview --process-width 640`. Para ver las líneas
+en las gafas, usa escritorio extendido y ejecuta
+`python3 tools/viture/render.py --output HDMI-A-1 --pattern lines`. **Espacio**
+oculta la imagen y **Esc** cierra. Confirma el conector en `--list`.
+
+Consulta la [guía de hardware y calibración](docs/viture-camera-renderer.md) para
+los modos verificados, los comandos SBS y el contrato con ROS 2.

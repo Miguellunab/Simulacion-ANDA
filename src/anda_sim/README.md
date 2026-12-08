@@ -48,3 +48,11 @@ colcon test --packages-select anda_sim
 ```
 
 Consulta la [evaluación de fase 2D](../../docs/evaluacion-fase-2d.md), la [evaluación comparativa de fase 2C](../../docs/evaluacion-fase-2c.md), la [evaluación de fase 2B](../../docs/evaluacion-fase-2b.md) y el [contrato para gafas reales](../../docs/integracion-gafas.md).
+
+### Salida independiente en VITURE
+
+El visor de `tools/viture` conserva la geometría de `/anda/lineas` en `odom`
+y la proyecta con la última pose de `glasses_link`. El puente ROS se ejecuta
+junto a Jazzy y envía dos flujos locales. El proceso gráfico se ejecuta en la
+sesión Wayland del host. Consulta el
+[contrato y la calibración por ojo](../../docs/viture-camera-renderer.md).
