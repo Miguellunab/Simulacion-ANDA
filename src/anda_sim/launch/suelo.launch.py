@@ -9,6 +9,7 @@ from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, SetEn
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 from anda_sim.ajustes import MODOS
 from anda_sim.mundos import CAJAS
@@ -49,11 +50,18 @@ def generate_launch_description():
                               choices=list(CAJAS)),
         DeclareLaunchArgument('modo', default_value=MODOS[0], choices=list(MODOS)),
         DeclareLaunchArgument('dominio_ros', default_value='auto'),
+        DeclareLaunchArgument('viture_udp', default_value='false'),
+        DeclareLaunchArgument('viture_host', default_value='255.255.255.255'),
+        DeclareLaunchArgument('viture_port', default_value='45454'),
         OpaqueFunction(function=aislar_sesion, args=[[]]),
         Node(package='anda_sim', executable='escena', output='screen',
              parameters=[{'escenario': LaunchConfiguration('escenario')}]),
         Node(package='anda_sim', executable='lineas', output='screen',
              parameters=[{'modo': LaunchConfiguration('modo')}]),
+        Node(package='anda_sim', executable='viture_udp', output='screen',
+             parameters=[{'host': LaunchConfiguration('viture_host'),
+                          'port': ParameterValue(LaunchConfiguration('viture_port'), value_type=int)}],
+             condition=IfCondition(LaunchConfiguration('viture_udp'))),
         Node(package='anda_sim', executable='controles', output='screen',
              parameters=[{'escenario': LaunchConfiguration('escenario'),
                           'modo': LaunchConfiguration('modo')}],

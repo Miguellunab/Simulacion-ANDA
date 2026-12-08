@@ -21,5 +21,6 @@ setup(
         'controles = anda_sim.controles:main',
         'escena = anda_sim.escena:main',
         'lineas = anda_sim.lineas:main',
+        'viture_udp = anda_sim.viture_udp:main',
     ]},
 )

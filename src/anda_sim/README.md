@@ -35,6 +35,8 @@ También puedes fijar el dominio con `dominio_ros:=40` al arrancar. El panel y R
 
 `/anda/lineas` publica un `visualization_msgs/MarkerArray` con ID y opacidad por marca. Cada publicación incluye las marcas visibles y las acciones de borrado pendientes para RViz.
 
+El visor VITURE incluye un modo local con marcas sintéticas para probar pose y renderizado sin ROS 2. Como alternativa, al iniciar `anda-viture --udp`, `viture_udp:=true` retransmite por UDP los marcadores ROS. Ese nodo captura el primer TF `odom -> glasses_link` como ancla y una señal en `/anda/reinicio_seguimiento` crea una revisión nueva. El destino y puerto se configuran con `viture_host` y `viture_port` en el launch.
+
 Las pruebas de anclaje y proyección se ejecutan con `colcon test --packages-select anda_sim`.
 
 ## Qué puedes modificar
@@ -51,6 +53,7 @@ Las pruebas de anclaje y proyección se ejecutan con `colcon test --packages-sel
 | [lineas.py](anda_sim/lineas.py) | Sincronización de nube y TF, modo activo y publicación de marcas. |
 | [proyeccion.py](anda_sim/proyeccion.py) | Óptica y composición del POV de las gafas. |
 | [suelo.launch.py](launch/suelo.launch.py) | Inicio de los nodos, argumentos y aislamiento del dominio ROS. |
+| [viture_udp.py](anda_sim/viture_udp.py) | Reenvío UDP de `MarkerArray` y ancla TF al UNO Q. |
 | [suelo.rviz](config/suelo.rviz) | Tópicos y vistas que muestra RViz. |
 
 La guía de integración describe los mensajes y las transformaciones necesarios para probar el nodo de marcas con sensores reales. [Integración con gafas](../../docs/integracion-gafas.md)

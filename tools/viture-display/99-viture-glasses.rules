@@ -1,0 +1,2 @@
+# Allow the arduino account to open the VITURE Luma Ultra Carina USB device.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="35ca", ATTR{idProduct}=="1104", MODE="0660", GROUP="arduino"
