@@ -47,6 +47,7 @@ struct StereoFrame {
 struct DepthPoint {
     Vec3d left_camera;  // VITURE/OpenCV camera axes: right, down, forward.
     std::uint8_t confidence = 0;
+    int left_x = 0, left_y = 0, right_x = 0, right_y = 0;
 };
 
 struct StereoStats {
@@ -122,8 +123,13 @@ struct StereoCalibration {
         }
         t = {translation[0], translation[1], translation[2]};
         camera_to_head_position = {camera_to_head[0], camera_to_head[1], camera_to_head[2]};
-        camera_to_head_rotation = {camera_to_head[3], camera_to_head[4],
-                                   camera_to_head[5], camera_to_head[6]};
+        if (json.find("tx,ty,tz,qw,qx,qy,qz") != std::string::npos) {
+            camera_to_head_rotation = {camera_to_head[4], camera_to_head[5],
+                                       camera_to_head[6], camera_to_head[3]};
+        } else {
+            camera_to_head_rotation = {camera_to_head[3], camera_to_head[4],
+                                       camera_to_head[5], camera_to_head[6]};
+        }
         const auto verified_pos = json.find("\"verified_for_this_device\"");
         verified_for_this_device = verified_pos != std::string::npos &&
             json.find("true", verified_pos) < json.find_first_of(",}\n", verified_pos);
@@ -209,7 +215,8 @@ public:
                 if (best_rx < 0 || best_cost > 10 || second_cost - best_cost < 2) continue;
                 const double z = 1.0 / best_inverse_depth;
                 points.push_back({{ray.x * z, ray.y * z, z},
-                                  static_cast<std::uint8_t>(std::clamp(24 - best_cost, 0, 24) * 255 / 24)});
+                                  static_cast<std::uint8_t>(std::clamp(24 - best_cost, 0, 24) * 255 / 24),
+                                  x, y, best_rx, best_ry});
                 ++stats.matches;
                 total_cost += best_cost;
             }

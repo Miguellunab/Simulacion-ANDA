@@ -8,6 +8,7 @@ import selectors
 import signal
 import socketserver
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -75,13 +76,14 @@ class App:
             return
         try:
             values, _, detail = line.partition("\t")
-            stable, pitch, looking_down, pairs, points, marks, preview, matches, age = values.split()[1:]
+            stable, pitch, looking_down, pairs, points, marks, preview, matches, age, pose_source = values.split()[1:]
             self.telemetry = {
                 "inclinacion": float(pitch) if stable == "1" else None,
                 "mirando_abajo": looking_down == "1",
                 "pares_estereo": int(pairs), "puntos_suelo": int(points),
                 "marcas": int(marks), "camaras": preview == "1",
                 "correspondencias": int(matches), "edad_estereo_ms": int(age),
+                "fuente_pose": pose_source,
                 "detalle": detail,
             }
         except ValueError:
@@ -127,20 +129,30 @@ class App:
                 control.timeout = 0
                 cidfile = Path(runtime) / "container-id"
                 receiver = Receiver(self.receive)
-                self.renderer = ros = None
+                self.renderer = ros = desktop = None
                 command_read, self.command_fd = os.pipe()
                 try:
                     try:
+                        renderer_args = [
+                            ROOT / "build/estereo/anda-viture", "--calibration", self.args.calibration,
+                            "--eye-height", str(self.args.eye_height), "--control-fd", str(command_read),
+                        ]
+                        if self.args.desktop:
+                            frame = Path(runtime) / "estereo.ppm"
+                            renderer_args.extend(("--debug-frame", frame))
                         self.renderer = subprocess.Popen(
-                            [ROOT / "build/estereo/anda-viture", "--calibration", self.args.calibration,
-                             "--eye-height", str(self.args.eye_height),
-                             "--control-fd", str(command_read)],
+                            renderer_args,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             pass_fds=(command_read,),
                         )
                     finally:
                         os.close(command_read)
                     os.set_blocking(self.command_fd, False)
+                    if self.args.desktop:
+                        desktop = subprocess.Popen(
+                            [sys.executable, ROOT / "ventana_estereo.py", frame],
+                            stdin=subprocess.DEVNULL,
+                        )
                     ros = subprocess.Popen([
                         "docker", "run", "--rm", "--init", "--network", "none",
                         "--name", CONTAINER, "--cidfile", str(cidfile),
@@ -154,6 +166,9 @@ class App:
                     return self.loop(control, ros, receiver)
                 finally:
                     os.close(self.command_fd)
+                    if desktop and desktop.poll() is None:
+                        desktop.terminate()
+                        desktop.wait()
                     receiver.close()
                     if mixer.get_init():
                         mixer.quit()
@@ -179,6 +194,7 @@ def main():
     parser.add_argument("--calibration", type=Path,
                         default=ROOT / "estereo/calibration/luma-ultra-640x480.json")
     parser.add_argument("--music-root", type=Path, default=Path("/home/arduino/ANDA/Canciones"))
+    parser.add_argument("--desktop", action="store_true", help="abrir la vista estéreo en el escritorio")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:

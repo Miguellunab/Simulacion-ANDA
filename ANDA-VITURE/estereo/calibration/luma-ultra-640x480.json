@@ -8,7 +8,7 @@
   "r": [0.900501479835182, 0.04473903344740378, -0.43254537762047496, -0.08255720039597626, 0.9941919046988283, -0.06904176485356042, 0.4269442510181227, 0.0978819468416306, 0.8989648107712929],
   "t": [-0.14117171913441395, 0.0014051874404824838, -0.007555740272006347],
   "camera_to_head": [-0.05607918, 0.023585627, -0.07998472, 0.01024512, 0.9945703, 0.005859665, -0.10339546],
-  "camera_to_head_order": "tx,ty,tz,qx,qy,qz,qw",
+  "camera_to_head_order": "tx,ty,tz,qw,qx,qy,qz",
   "verified_for_this_device": false,
   "provenance": "Starting geometry shared for one calibrated VITURE Luma Ultra; this device still needs physical validation. Source profile: https://github.com/Droid-Deck/DroidDeck/blob/main/app/src/main/assets/calibration/luma-ultra-640x480.json"
 }

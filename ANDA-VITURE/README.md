@@ -2,15 +2,29 @@
 
 ## Suelo estéreo con ROS 2
 
-La primera terminal ejecuta el visor, el receptor BLE y un nodo ROS 2 Jazzy.
-La segunda envía órdenes mediante servicios de ROS 2. Desde dos terminales
-del UNO Q, entra a `/home/arduino/ANDA-VITURE`.
+Conecta las VITURE por USB-C como única pantalla física de la Arduino UNO Q.
+Abre una terminal **en el escritorio del UNO Q** para que la ventana pueda
+usar la sesión gráfica. Si ya hay un visor abierto, ciérralo con
+`bash control.sh salir` antes de iniciar otro.
 
-Terminal 1:
+Si ya tienes el proyecto en la placa, abre el visor y la ventana de cámaras así:
 
 ```bash
-/usr/bin/python3 -B anda_ros_app.py --eye-height 1.65
+cd /home/arduino/ANDA-VITURE
+/usr/bin/python3 -B anda_ros_app.py --desktop --eye-height 1.10
 ```
+
+Usa tu altura ocular medida en metros. **1,10 m** fue el valor provisional de
+la última prueba. Para arrancar solo el visor de las gafas desde SSH, omite
+`--desktop`.
+
+La ventana muestra ambos fotogramas y el resultado de la detección.
+Verde indica puntos de suelo,
+rojo indica puntos elevados (posibles obstáculos) y azul indica puntos con
+profundidad que el sistema no clasificó. El texto bajo las imágenes muestra
+si falta una pose sincronizada, un plano o puntos suficientes para dibujar.
+La ventana usa Tk y Pillow y consume las capturas del mismo proceso que
+proyecta en las gafas. Cerrarla deja activo el visor.
 
 Usa como altura ocular la distancia en metros entre el suelo y tus ojos.
 Conecta el teléfono con **ANDA**, selecciona el género y habilita la música.
@@ -18,7 +32,7 @@ Al inclinarte por debajo de −20°, el visor muestra marcas donde el estéreo
 confirma el suelo y el reproductor inicia la pista. Al levantar la cabeza
 por encima de −17°, se ocultan las marcas y se pausa la pista.
 
-Terminal 2:
+Desde una segunda terminal, entra a la misma carpeta y envía órdenes por ROS 2:
 
 | Comando | Efecto |
 | --- | --- |
@@ -39,12 +53,33 @@ permite revisar encuadre y textura. **Calibrar** reestima el plano. Los
 parámetros ópticos de `estereo/calibration/` son iniciales y necesitan
 validarse con esta unidad antes de confiar en distancias absolutas.
 
+Si se pierde la pose 6DoF continua, una captura reciente con pose
+sincronizada permite mostrar una referencia local. El visor indica
+`Pose de la captura` mientras usa ese modo. Si las referencias aparecen
+solo a ciertas alturas, mide desde tus ojos hasta el suelo en la postura
+de uso y actualiza el valor con `bash control.sh altura 1.65`.
+
 La UNO Q ejecuta el visor y BLE en Debian. La imagen local
 `ros:jazzy-ros-base` aloja el nodo y la CLI y se conecta al visor por un
 socket Unix. Publica `/anda/estado` y `/anda/inclinacion`. La cámara y el
 renderizado se procesan localmente en el visor.
 
-Para reconstruir con el Raylib DRM que ya está compilado en esta placa:
+## Descargar y compilar desde GitHub
+
+```bash
+git clone --branch feature/anda-viture-diagnostico-estereo --single-branch \
+  https://github.com/Miguellunab/Simulacion-ANDA.git Simulacion-ANDA-diagnostico
+cd Simulacion-ANDA-diagnostico/ANDA-VITURE
+```
+
+La aplicación usa el SDK de VITURE para Linux ARM64 con su fuente Raylib
+en `unoq-compat`, la imagen Docker `ros:jazzy-ros-base` y las dependencias
+de Python del sistema (D-Bus, GLib, Pygame, Tk y Pillow con ImageTk).
+El usuario debe tener acceso a las gafas por USB, a DRM y a Docker.
+Si falta la imagen de ROS 2, puedes obtenerla con
+`docker pull ros:jazzy-ros-base`.
+
+En esta placa, compila con el Raylib DRM que ya está disponible:
 
 ```bash
 cmake -S estereo -B build/estereo \
@@ -52,6 +87,11 @@ cmake -S estereo -B build/estereo \
   -DRAYLIB_DRM_ARCHIVE=/home/arduino/anda_ros2/Simulacion-ANDA-viture/build/viture-display/raylib/raylib/libraylib.a
 cmake --build build/estereo -j2
 ```
+
+En otra placa, puedes omitir `-DRAYLIB_DRM_ARCHIVE` para compilar Raylib
+desde la fuente del SDK con los encabezados de DRM, GBM, EGL y GLES.
+Una vez compilado, ejecuta `/usr/bin/python3 -B anda_ros_app.py --desktop --eye-height 1.10`
+desde la carpeta que acabas de clonar.
 
 ## Prueba anterior de inclinación y Bluetooth
 

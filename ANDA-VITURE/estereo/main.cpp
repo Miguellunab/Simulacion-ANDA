@@ -78,15 +78,21 @@ struct PerceptionSnapshot {
     std::chrono::steady_clock::time_point updated;
     std::string message = "Esperando el primer par estéreo de Carina...";
     bool has_frame = false;
+    Pose capture_pose;
 };
 
+constexpr auto kStereoFreshness = std::chrono::milliseconds(450);
+
 struct TimedPose { Pose pose; double timestamp = 0.0; };
+struct PolledPose { Pose pose; std::chrono::steady_clock::time_point received; };
 std::mutex g_stereo_mutex;
 std::condition_variable g_stereo_cv;
 anda_viture::StereoFrame g_latest_stereo_frame;
 std::uint64_t g_stereo_sequence = 0;
 std::mutex g_pose_history_mutex;
+std::condition_variable g_pose_cv;
 std::deque<TimedPose> g_pose_history;
+std::deque<PolledPose> g_polled_poses;
 std::mutex g_perception_mutex;
 PerceptionSnapshot g_perception_snapshot;
 std::atomic<bool> g_perception_running{false};
@@ -94,6 +100,85 @@ std::atomic<bool> g_reset_ground_plane{false};
 std::atomic<double> g_eye_height{1.65};
 volatile std::sig_atomic_t g_running = 1;
 bool g_preview = false;
+std::string g_debug_frame;
+
+bool normalize_pose(Pose& pose)
+{
+    if (!std::isfinite(pose.position.x) || !std::isfinite(pose.position.y) ||
+        !std::isfinite(pose.position.z)) return false;
+    const float norm = std::hypot(std::hypot(pose.q[0], pose.q[1]),
+                                  std::hypot(pose.q[2], pose.q[3]));
+    if (!std::isfinite(norm) || norm < 0.5f || norm > 1.5f) return false;
+    for (float& value : pose.q) value /= norm;
+    pose.stable = true;
+    return true;
+}
+
+void export_debug_frame(const anda_viture::StereoFrame& frame, const std::string& detail,
+                        const std::vector<anda_viture::DepthPoint>* depth = nullptr,
+                        const std::vector<anda_viture::Vec3d>* world = nullptr,
+                        const anda_viture::GroundPlane* ground = nullptr,
+                        float pitch = 0.0f)
+{
+    if (g_debug_frame.empty()) return;
+    static auto next = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::milliseconds(125);
+
+    const int width = frame.width;
+    const int height = frame.height;
+    const int stride = width * 2;
+    std::vector<std::uint8_t> image(static_cast<std::size_t>(stride) * height * 3);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < stride; ++x) {
+            const auto intensity = x < width ? frame.left[y*width + x]
+                                              : frame.right[y*width + x - width];
+            const auto dst = (y*stride + x)*3;
+            image[dst] = image[dst+1] = image[dst+2] = intensity;
+        }
+    }
+    const auto paint = [&](int x, int y, int origin, const std::array<std::uint8_t, 3>& color) {
+        for (int yy = std::max(0, y-1); yy <= std::min(height-1, y+1); ++yy) {
+            for (int xx = std::max(0, x-1); xx <= std::min(width-1, x+1); ++xx) {
+                const auto dst = (yy*stride + xx + origin)*3;
+                std::copy(color.begin(), color.end(), image.begin() + dst);
+            }
+        }
+    };
+    std::size_t floor_count = 0, raised_count = 0;
+    if (depth && world) {
+        for (std::size_t i = 0; i < depth->size(); ++i) {
+            std::array<std::uint8_t, 3> color{76, 178, 255};
+            if (ground) {
+                const auto& p = (*world)[i];
+                const auto elevation = p.y - ground->height(p.x, p.z);
+                if (std::abs(elevation) <= 0.06) {
+                    color = {60, 255, 115};
+                    ++floor_count;
+                } else if (elevation >= 0.10 && elevation <= 2.3) {
+                    color = {255, 80, 85};
+                    ++raised_count;
+                }
+            }
+            const auto& point = (*depth)[i];
+            paint(point.left_x, point.left_y, 0, color);
+            paint(point.right_x, point.right_y, width, color);
+        }
+    }
+    const auto temp = g_debug_frame + ".tmp";
+    std::ofstream output(temp, std::ios::binary);
+    output << "P6\n# " << detail << '\n';
+    if (depth) {
+        output << "# Inclinación en la captura: " << pitch << "° | "
+               << depth->size() << " puntos estéreo | "
+               << floor_count << " suelo | " << raised_count << " elevados\n";
+    }
+    output << stride << ' ' << height << "\n255\n";
+    output.write(reinterpret_cast<const char*>(image.data()), image.size());
+    output.close();
+    if (output) std::rename(temp.c_str(), g_debug_frame.c_str());
+}
 
 void carina_pose_callback(float* data, double timestamp)
 {
@@ -102,13 +187,11 @@ void carina_pose_callback(float* data, double timestamp)
     sample.timestamp = timestamp;
     sample.pose.position = {data[0], data[1], data[2]};
     for (int i = 0; i < 4; ++i) sample.pose.q[i] = data[i + 3];
-    sample.pose.stable = true;
-    if (!std::isfinite(sample.pose.position.x) || !std::isfinite(sample.pose.position.y) ||
-        !std::isfinite(sample.pose.position.z) || !std::all_of(std::begin(sample.pose.q),
-            std::end(sample.pose.q), [](float v) { return std::isfinite(v); })) return;
+    if (!normalize_pose(sample.pose)) return;
     std::lock_guard<std::mutex> lock(g_pose_history_mutex);
     g_pose_history.push_back(sample);
     while (g_pose_history.size() > 32) g_pose_history.pop_front();
+    g_pose_cv.notify_one();
 }
 
 void carina_stereo_callback(char* left0, char* right0, char*, char*,
@@ -141,19 +224,49 @@ bool take_new_stereo_frame(std::uint64_t& previous_sequence, anda_viture::Stereo
     return true;
 }
 
-bool pose_at_camera_time(double timestamp, Pose& pose)
+bool pose_at_camera_time(const anda_viture::StereoFrame& frame, Pose& pose)
 {
-    std::lock_guard<std::mutex> lock(g_pose_history_mutex);
-    if (g_pose_history.empty()) return false;
-    const TimedPose* nearest = nullptr;
-    double difference = std::numeric_limits<double>::infinity();
-    for (const auto& sample : g_pose_history) {
-        const double candidate = std::abs(sample.timestamp - timestamp);
-        if (candidate < difference) { difference = candidate; nearest = &sample; }
+    std::unique_lock<std::mutex> lock(g_pose_history_mutex);
+    const auto find_capture_pose = [&] {
+        const TimedPose* nearest = nullptr;
+        double difference = 0.045;
+        for (const auto& sample : g_pose_history) {
+            const double delta = std::abs(sample.timestamp - frame.timestamp);
+            if (delta < difference) { difference = delta; nearest = &sample; }
+        }
+        if (nearest) pose = nearest->pose;
+        return nearest != nullptr;
+    };
+    if (g_pose_cv.wait_until(lock, frame.received + std::chrono::milliseconds(65),
+                             find_capture_pose)) return true;
+
+    // The camera callback and the SDK poll can also be paired by host arrival
+    // time when a capture-time callback is missing. Limit the skew tightly.
+    auto skew = std::chrono::steady_clock::duration(std::chrono::milliseconds(40));
+    bool found = false;
+    for (const auto& sample : g_polled_poses) {
+        const auto delta = sample.received > frame.received ? sample.received - frame.received
+                                                           : frame.received - sample.received;
+        if (delta < skew) {
+            skew = delta;
+            pose = sample.pose;
+            found = true;
+        }
     }
-    if (!nearest || difference > 0.085) return false;
-    pose = nearest->pose;
-    return true;
+    return found;
+}
+
+void report_skipped_frame(const anda_viture::StereoFrame& frame, const std::string& detail)
+{
+    export_debug_frame(frame, detail);
+    std::lock_guard<std::mutex> lock(g_perception_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - g_perception_snapshot.updated <= kStereoFreshness &&
+        g_perception_snapshot.ground_plane_points > 0) return;
+    g_perception_snapshot = {};
+    g_perception_snapshot.message = detail;
+    g_perception_snapshot.updated = now;
+    g_perception_snapshot.has_frame = true;
 }
 
 void set_perception_message(const std::string& message)
@@ -162,6 +275,7 @@ void set_perception_message(const std::string& message)
     g_perception_snapshot.marks.clear();
     g_perception_snapshot.ground_plane_points = 0;
     g_perception_snapshot.stereo = {};
+    g_perception_snapshot.capture_pose = {};
     g_perception_snapshot.message = message;
     g_perception_snapshot.updated = std::chrono::steady_clock::now();
     g_perception_snapshot.has_frame = true;
@@ -249,13 +363,16 @@ void perception_worker(const anda_viture::StereoMatcher& matcher)
         if (!take_new_stereo_frame(previous_sequence, frame)) continue;
         if (g_reset_ground_plane.exchange(false)) have_tracked_ground = false;
         if (std::chrono::steady_clock::now() - frame.received > std::chrono::milliseconds(250)) {
-            set_perception_message("Se descartó un fotograma estéreo demasiado antiguo.");
+            const std::string detail = "Se descartó un fotograma estéreo demasiado antiguo.";
+            set_perception_message(detail);
+            export_debug_frame(frame, detail);
             continue;
         }
 
         Pose capture_pose;
-        if (!pose_at_camera_time(frame.timestamp, capture_pose)) {
-            set_perception_message("Pose Carina sin sincronía con la imagen estéreo.");
+        if (!pose_at_camera_time(frame, capture_pose)) {
+            const std::string detail = "Cámaras activas; esperando una pose 6DoF sincronizada.";
+            report_skipped_frame(frame, detail);
             continue;
         }
 
@@ -264,6 +381,7 @@ void perception_worker(const anda_viture::StereoMatcher& matcher)
         std::string error;
         if (!matcher.process(frame, depth_points, stereo_stats, error)) {
             set_perception_message(error);
+            export_debug_frame(frame, error);
             continue;
         }
         const anda_viture::Quatd head_rotation{
@@ -307,6 +425,7 @@ void perception_worker(const anda_viture::StereoMatcher& matcher)
         snapshot.ground_plane_points = plane_points;
         snapshot.updated = frame.received;
         snapshot.has_frame = true;
+        snapshot.capture_pose = capture_pose;
         if (!ground_found) {
             snapshot.message = "No se pudo confirmar el suelo; revisa calibración y altura ocular.";
         } else if (segments.empty()) {
@@ -318,7 +437,10 @@ void perception_worker(const anda_viture::StereoMatcher& matcher)
                 std::to_string(corridor_stats.obstacle_points) + " | marcas " +
                 std::to_string(segments.size());
         }
-        const auto expires = snapshot.updated + std::chrono::milliseconds(280);
+        const float capture_pitch = std::asin(std::clamp(forward.y, -1.0, 1.0)) * RAD2DEG;
+        export_debug_frame(frame, snapshot.message, &depth_points, &world_points,
+                           ground_found ? &tracked_ground : nullptr, capture_pitch);
+        const auto expires = snapshot.updated + kStereoFreshness;
         snapshot.marks.reserve(segments.size());
         for (const auto& segment : segments) {
             Mark mark;
@@ -632,14 +754,15 @@ bool update_pose(XRDeviceProviderHandle handle, Pose& pose)
     float data[7] = {};
     int status = 1;
     const int rc = xr_device_provider_get_gl_pose_carina(handle, data, 0.0, &status);
-    if (rc != VITURE_GLASSES_SUCCESS || status != 0 ||
-        !std::all_of(std::begin(data), std::end(data), [](float v) { return std::isfinite(v); }))
-        return false;
-    const float norm = std::hypot(std::hypot(data[3], data[4]), std::hypot(data[5], data[6]));
-    if (norm < 0.1f) return false;
-    pose.position = {data[0], data[1], data[2]};
-    for (int i = 0; i < 4; ++i) pose.q[i] = data[i + 3] / norm;
-    pose.stable = true;
+    if (rc != VITURE_GLASSES_SUCCESS || status != 0) return false;
+    Pose sample;
+    sample.position = {data[0], data[1], data[2]};
+    for (int i = 0; i < 4; ++i) sample.q[i] = data[i + 3];
+    if (!normalize_pose(sample)) return false;
+    pose = sample;
+    std::lock_guard<std::mutex> lock(g_pose_history_mutex);
+    g_polled_poses.push_back({sample, std::chrono::steady_clock::now()});
+    while (g_polled_poses.size() > 32) g_polled_poses.pop_front();
     return true;
 }
 
@@ -671,6 +794,8 @@ int main(int argc, char** argv)
             udp_mode = true;
         } else if (std::strcmp(argv[i], "--control-fd") == 0 && i + 1 < argc) {
             command_fd = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--debug-frame") == 0 && i + 1 < argc) {
+            g_debug_frame = argv[++i];
         } else if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             const long value = std::strtol(argv[++i], nullptr, 10);
             if (value < 1 || value > 65535) {
@@ -791,6 +916,8 @@ int main(int argc, char** argv)
     auto next_status = last_stable_pose;
     auto next_preview = last_stable_pose;
     auto preview_received = last_stable_pose;
+    auto last_inclination = last_stable_pose;
+    float pitch = 0.0f;
     bool looking_down = false;
     Texture2D left_texture{}, right_texture{};
     std::uint64_t preview_sequence = 0;
@@ -836,20 +963,34 @@ int main(int argc, char** argv)
         if (handle && update_pose(handle, pose))
             last_stable_pose = std::chrono::steady_clock::now();
         const auto now = std::chrono::steady_clock::now();
-        const bool pose_fresh = pose.stable && last_stable_pose.time_since_epoch().count() != 0 &&
-                                now - last_stable_pose <= std::chrono::milliseconds(500);
-        if (pose_fresh && have_anchor && (needs_alignment || aligned_revision != sim_anchor.revision)) {
+        PerceptionSnapshot perception;
+        {
+            std::lock_guard<std::mutex> lock(g_perception_mutex);
+            perception = g_perception_snapshot;
+        }
+        const bool perception_fresh = perception.has_frame && now - perception.updated <= kStereoFreshness;
+        const bool tracked_pose = pose.stable && now - last_stable_pose <= std::chrono::milliseconds(500);
+        const bool capture_pose = !tracked_pose && perception_fresh && perception.capture_pose.stable;
+        const bool pose_fresh = tracked_pose || capture_pose;
+        const Pose& render_pose = capture_pose ? perception.capture_pose : pose;
+        if (tracked_pose && have_anchor && (needs_alignment || aligned_revision != sim_anchor.revision)) {
             alignment = align_world(sim_anchor, pose);
             aligned_revision = sim_anchor.revision;
             needs_alignment = false;
             std::fprintf(stdout, "Ancla ANDA alineada con la pose Carina.\n");
         }
 
-        camera.position = {pose.position.x, pose.position.y, pose.position.z};
-        const QuatF q = pose_quaternion(pose);
+        camera.position = {render_pose.position.x, render_pose.position.y, render_pose.position.z};
+        const QuatF q = pose_quaternion(render_pose);
         const Vec3 forward = rotate(q, {0.0f, 0.0f, -1.0f});
-        const float pitch = std::asin(std::clamp(forward.y, -1.0f, 1.0f)) * RAD2DEG;
-        const bool down_now = pose_fresh && pitch <= (looking_down ? -17.0f : -20.0f);
+        if (pose_fresh) {
+            pitch = std::asin(std::clamp(forward.y, -1.0f, 1.0f)) * RAD2DEG;
+            last_inclination = now;
+        }
+        // Hold only the inclination gate through a short gap between poses.
+        // Rendering still requires a fresh pose and a fresh stereo result.
+        const bool inclination_fresh = now - last_inclination <= std::chrono::milliseconds(750);
+        const bool down_now = inclination_fresh && pitch <= (looking_down ? -17.0f : -20.0f);
         if (down_now != looking_down) {
             looking_down = down_now;
             std::printf("ANDA: inclinación %.1f°, marcas %s.\n", pitch,
@@ -866,21 +1007,14 @@ int main(int argc, char** argv)
             else ++it;
         }
 
-        PerceptionSnapshot perception;
-        {
-            std::lock_guard<std::mutex> lock(g_perception_mutex);
-            perception = g_perception_snapshot;
-        }
-        const bool perception_fresh = perception.has_frame &&
-            now - perception.updated <= std::chrono::milliseconds(350);
         std::uint64_t pair_count;
         {
             std::lock_guard<std::mutex> lock(g_stereo_mutex);
             pair_count = g_stereo_sequence;
         }
         if (now >= next_status) {
-            std::printf("@estado %d %.3f %d %llu %zu %zu %d %zu %lld\t%s\n",
-                        pose_fresh, pitch, looking_down,
+            std::printf("@estado %d %.3f %d %llu %zu %zu %d %zu %lld %s\t%s\n",
+                        inclination_fresh, pitch, looking_down,
                         static_cast<unsigned long long>(pair_count),
                         perception_fresh ? perception.ground_plane_points : 0,
                         perception_fresh ? perception.marks.size() : 0, g_preview,
@@ -888,6 +1022,8 @@ int main(int argc, char** argv)
                         perception.has_frame ? static_cast<long long>(
                             std::chrono::duration_cast<std::chrono::milliseconds>(
                                 now - perception.updated).count()) : -1,
+                        tracked_pose ? "6dof" : capture_pose ? "captura" :
+                        inclination_fresh ? "reciente" : "ninguna",
                         perception.message.c_str());
             std::fflush(stdout);
             next_status = now + std::chrono::milliseconds(100);
@@ -917,7 +1053,7 @@ int main(int argc, char** argv)
             }
         } else if (pose_fresh) {
             BeginMode3D(camera);
-            if (alignment.ready)
+            if (tracked_pose && alignment.ready)
                 for (const auto& entry : marks) draw_mark(entry.second, alignment);
             if (looking_down && perception_fresh)
                 for (const auto& mark : perception.marks)
@@ -935,6 +1071,8 @@ int main(int argc, char** argv)
             if (!stereo_matcher.calibration_verified())
                 DrawText("Calibración inicial sin validar para esta unidad", 20, 110, 18, ORANGE);
             DrawText(TextFormat("Inclinacion: %.1f grados", pitch), 20, height - 38, 18, LIGHTGRAY);
+            if (capture_pose)
+                DrawText("Pose de la captura; anclaje continuo no disponible", 20, 140, 18, ORANGE);
         } else {
             DrawText(handle ? "Buscando pose Carina estable..." :
                      "Carina sin acceso USB; revisa la regla udev.", 30, 30, 24, RAYWHITE);

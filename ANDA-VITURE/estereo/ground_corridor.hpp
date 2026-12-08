@@ -159,7 +159,7 @@ inline std::vector<GroundSegment> trace_ground_corridor(
     const Vec3d lateral{-forward.z, 0.0, forward.x};
 
     std::array<unsigned, kRows*kColumns> floor_samples{};
-    std::array<bool, kRows*kColumns> blocked{};
+    std::array<unsigned, kRows*kColumns> elevated_samples{};
     for (const auto& p : world_points) {
         const double dx = p.x - head_position.x;
         const double dz = p.z - head_position.z;
@@ -175,7 +175,7 @@ inline std::vector<GroundSegment> trace_ground_corridor(
             ++stats.floor_points;
             stats.observed_depth = std::max(stats.observed_depth, ahead);
         } else if (height >= kObstacleClearance && height <= 2.3) {
-            blocked[i] = true;
+            ++elevated_samples[i];
             ++stats.obstacle_points;
         }
     }
@@ -183,7 +183,7 @@ inline std::vector<GroundSegment> trace_ground_corridor(
 
     std::array<bool, kRows*kColumns> free{};
     for (std::size_t i = 0; i < free.size(); ++i)
-        free[i] = floor_samples[i] >= kMinimumFloorSamples && !blocked[i];
+        free[i] = floor_samples[i] >= kMinimumFloorSamples && !elevated_samples[i];
 
     const auto is_free = [&](int row, int col) {
         return row >= 0 && row < kRows && col >= 0 && col < kColumns &&
@@ -191,7 +191,7 @@ inline std::vector<GroundSegment> trace_ground_corridor(
     };
     const auto is_blocked = [&](int row, int col) {
         return row >= 0 && row < kRows && col >= 0 && col < kColumns &&
-               blocked[static_cast<std::size_t>(row*kColumns + col)];
+               elevated_samples[static_cast<std::size_t>(row*kColumns + col)] > 0;
     };
     const auto span_distance = [](int start, int end, double center) {
         return std::max({static_cast<double>(start) - center,
@@ -292,7 +292,48 @@ inline std::vector<GroundSegment> trace_ground_corridor(
             }
         }
     }
-    if (best_width < 2) return {};
+    if (best_width < 2) {
+        // For diagnosis, a small patch can support a short line even when
+        // its samples do not occupy two fully supported cells.
+        int row_found = -1;
+        double low_found = 0.0, high_found = 0.0;
+        for (int row = 5; row <= 19; ++row) {
+            std::vector<double> sides;
+            for (const auto& p : world_points) {
+                const auto dx = p.x - head_position.x, dz = p.z - head_position.z;
+                const double ahead = dx*forward.x + dz*forward.z;
+                const double side = dx*lateral.x + dz*lateral.z;
+                if (std::abs(ahead - (row + 0.5)*kCell) <= kCell && std::abs(side) <= 0.75 &&
+                    std::abs(p.y - ground.height(p.x, p.z)) <= kGroundTolerance)
+                    sides.push_back(side);
+            }
+            std::sort(sides.begin(), sides.end());
+            std::size_t first = 0;
+            for (std::size_t i = 1; i < sides.size(); ++i) {
+                if (sides[i] - sides[i-1] > 0.15) first = i;
+                const double low = sides[first], high = sides[i];
+                if (i - first < 2 || high - low < 0.075 ||
+                    high - low <= high_found - low_found) continue;
+                bool blocked_here = false;
+                for (int col = static_cast<int>(std::floor(low / kCell)) + kAxis;
+                     col <= static_cast<int>(std::floor(high / kCell)) + kAxis; ++col)
+                    blocked_here = blocked_here || elevated_samples[row*kColumns + col] >= 2;
+                if (!blocked_here) {
+                    row_found = row;
+                    low_found = low;
+                    high_found = high;
+                }
+            }
+        }
+        if (row_found < 0) return {};
+        const double distance = (row_found + 0.5) * kCell;
+        const auto point = [&](double side) {
+            const double x = head_position.x + distance*forward.x + side*lateral.x;
+            const double z = head_position.z + distance*forward.z + side*lateral.z;
+            return Vec3d{x, ground.height(x, z) + 0.02, z};
+        };
+        return {{point(low_found), point(high_found)}};
+    }
     const double distance = (best_row + 0.5) * kCell;
     const auto endpoint = [&](double side) {
         const double x = head_position.x + distance*forward.x + side*lateral.x;
